@@ -57,14 +57,19 @@ copy .env.example .env   # fill LLM_API_KEY and JSEARCH_KEY
 
 ## Deployment status
 - The `Dockerfile` builds and runs, with OCR included: `docker build -t pip-agent .` then `docker run -p 8000:8000 --env-file .env pip-agent`. It reads the `PORT` environment variable.
-- Planned host: **Render free web service** (Docker, from a private GitHub repo). Set these in the host's dashboard, never in git:
-  - `LLM_API_KEY`
-  - `LLM_API_KEY_BACKUP`
-  - `JSEARCH_KEY`
-  - `DEMO_PASSCODE`
-  - `LLM_REASONING=low`
-- The free plan sleeps after 15 minutes idle, and the first request then takes about 1 minute. Open the link a few minutes before judging.
-- The session store and generated files are on local disk, so they reset on redeploy. That is fine for a demo.
+- **Hosted (deployed 11 Dec 2026)** on a **Render free web service**:
+  - Docker build, Singapore region, service `pip-placement-coach`.
+  - URL: https://pip-placement-coach.onrender.com
+  - Health check: `/healthz`
+- **Source:** public GitHub repo https://github.com/reyanzaman/pip-placement-coach (branch `main`). Render auto-deploys on push.
+- **Secrets** live only in Render's Environment tab: `LLM_API_KEY`, `LLM_API_KEY_BACKUP`, `JSEARCH_KEY` and `DEMO_PASSCODE`, plus the model and price settings from `.env`. The passcode goes to judges only, never into git.
+- **Locked down:** every route that spends AI tokens checks `DEMO_PASSCODE`. On Render (`RENDER_EXTERNAL_URL` set), the app refuses to start without one.
+- **Kept awake:** the free plan sleeps after 15 idle minutes. Two things prevent that:
+  - `server.py` pings its own public `/healthz` every 10 minutes;
+  - `.github/workflows/keep-awake.yml` pings it every 10 minutes as a backup.
+- **Free-hour budget:** the free plan gives 750 instance-hours a month, enough for one always-on service.
+- **Resets:** the session store, generated files and the spend total sit on the container's disk, so they reset on every redeploy or restart. That is fine for a demo.
+- **Why not Vercel:** serverless functions would lose the in-memory sessions and kill the background mission threads, and they have no Tesseract and can't write to SQLite.
 
 ## Rules the owner has set
 - Never commit or push without the owner's explicit permission. Never deploy unless asked.
@@ -77,4 +82,4 @@ copy .env.example .env   # fill LLM_API_KEY and JSEARCH_KEY
 - The team-only items in `submission/CHECKLIST.md`: team names, survey and user-test evidence, Gemini billing, receipts.
 - Re-seed the job snapshot on 15 Dec: `python -m unlockd.jobs seed`.
 - Re-run `tests/e2e_browser.py` to confirm the selector fix.
-- After deploying, put the hosted link and passcode into the slides and the proposal.
+- Put the hosted link (and the passcode, in the judges' copy only) into the slides and the proposal.
