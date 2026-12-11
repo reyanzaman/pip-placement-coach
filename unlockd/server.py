@@ -21,6 +21,24 @@ PASSCODE = os.getenv("DEMO_PASSCODE", "")
 ALLOWED = {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
 
 
+def _keep_awake(url: str):
+    # Render's free plan sleeps after 15 idle minutes; a request through the public URL every 10 min keeps it up
+    import time, urllib.request
+    while True:
+        time.sleep(600)
+        try: urllib.request.urlopen(url, timeout=30).close()
+        except Exception as e: print("keep-awake ping failed:", e)
+
+
+if os.getenv("RENDER_EXTERNAL_URL"):  # set by Render only, so local runs don't ping
+    threading.Thread(target=_keep_awake, args=(os.environ["RENDER_EXTERNAL_URL"] + "/healthz",), daemon=True).start()
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
 def _session(sid: str, passcode: str | None) -> dict:
     if PASSCODE and not secrets.compare_digest(passcode or "", PASSCODE):
         raise HTTPException(401, "Wrong passcode")
