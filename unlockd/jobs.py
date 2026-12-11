@@ -32,7 +32,10 @@ def db() -> sqlite3.Connection:
         id text primary key, title text, company text, location text, remote int, description text,
         url text, apply_email text, source text, posted text, salary text, skills text, flags text, fetched_at real,
         lat real, lon real, logo text)""")
+    if "country" not in {r[1] for r in con.execute("pragma table_info(jobs)")}:
+        con.execute("alter table jobs add column country text")
     con.execute("create table if not exists spend(ts real, session text, usd real)")
+    con.execute("create table if not exists geocache(q text primary key, lat real, lon real, label text, country text)")
     return con
 
 
@@ -48,23 +51,23 @@ def save(rows: list[dict]) -> int:
     for r in rows:
         text = f"{r['title']}\n{r['description']}"
         email = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", r["description"] or "")
-        con.execute("insert or replace into jobs values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+        con.execute("insert or replace into jobs values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             r["id"], r["title"], r["company"], r["location"], int(r.get("remote", False)), r["description"][:12000],
             r["url"], email.group(0) if email else None, r["source"], r.get("posted", ""), r.get("salary", ""),
             json.dumps(sorted(scan(text))), json.dumps(scam_flags(text)), time.time(),
-            r.get("lat"), r.get("lon"), r.get("logo")))
+            r.get("lat"), r.get("lon"), r.get("logo"), r.get("country") or ""))
     con.commit()
     return len(rows)
 
 
-def fetch_jsearch(query: str, pages: int = 2) -> list[dict]:
+def fetch_jsearch(query: str, pages: int = 2, country: str = "my") -> list[dict]:
     """Google Jobs via JSearch (OpenWebNinja key 'ak_…', or a RapidAPI key). Free tiers cover a few hundred listings."""
     key = os.getenv("JSEARCH_KEY") or os.environ["RAPIDAPI_KEY"]
     rapid = not key.startswith("ak_")
     url = "https://jsearch.p.rapidapi.com/search" if rapid else "https://api.openwebninja.com/jsearch/search"
     headers = {"x-rapidapi-key": key, "x-rapidapi-host": "jsearch.p.rapidapi.com"} if rapid else {"x-api-key": key}
     r = httpx.get(url, timeout=60, headers=headers,
-                  params={"query": query, "country": "my", "page": 1, "num_pages": pages, "date_posted": "month"})
+                  params={"query": query, "country": country, "page": 1, "num_pages": pages, "date_posted": "month"})
     r.raise_for_status()
     out = []
     for j in r.json().get("data", []):
@@ -80,7 +83,8 @@ def fetch_jsearch(query: str, pages: int = 2) -> list[dict]:
                     "url": j.get("job_apply_link") or j.get("job_google_link", ""), "source": "Google Jobs via JSearch ("
                     + (j.get("job_publisher") or "?") + ")", "posted": j.get("job_posted_at_datetime_utc", ""),
                     "salary": j.get("job_salary_string") or (f"{lo}-{hi}/{j.get('job_salary_period', '')}" if lo else ""),
-                    "lat": j.get("job_latitude"), "lon": j.get("job_longitude"), "logo": j.get("employer_logo")})
+                    "lat": j.get("job_latitude"), "lon": j.get("job_longitude"), "logo": j.get("employer_logo"),
+                    "country": COUNTRY_NAME.get((j.get("job_country") or country).lower(), j.get("job_country") or "")})
     return out
 
 
@@ -113,6 +117,77 @@ def refresh(role: str) -> dict:
     con.execute("insert or replace into refreshed values(?,?,?)", (q, time.time(), len(rows)))
     con.commit()
     return {"at": time.time(), "new": sum(r["id"] not in known for r in rows), "fetched": len(rows), "cached": False}
+
+
+COUNTRY_CODE = {"malaysia": "my", "singapore": "sg", "united states": "us", "usa": "us", "united kingdom": "gb",
+                "uk": "gb", "australia": "au", "india": "in", "indonesia": "id", "canada": "ca", "germany": "de",
+                "netherlands": "nl", "ireland": "ie", "new zealand": "nz", "japan": "jp", "hong kong": "hk",
+                "united arab emirates": "ae", "uae": "ae", "philippines": "ph", "thailand": "th", "vietnam": "vn",
+                "china": "cn", "france": "fr", "spain": "es", "south africa": "za", "pakistan": "pk", "bangladesh": "bd"}
+COUNTRY_NAME = {v: k.title() for k, v in COUNTRY_CODE.items() if len(k) > 3} | {"us": "United States", "gb": "United Kingdom", "ae": "United Arab Emirates"}
+
+
+def fetch_remotive(query: str) -> list[dict]:
+    """Remote jobs worldwide (public API, no key)."""
+    r = httpx.get("https://remotive.com/api/remote-jobs", params={"search": query, "limit": 40}, headers=UA, timeout=40)
+    r.raise_for_status()
+    return [{"id": f"rm-{j['id']}", "title": j["title"], "company": j["company_name"], "location": j.get("candidate_required_location") or "Remote",
+             "remote": True, "description": strip_html(j.get("description", "")), "url": j["url"], "source": "Remotive",
+             "posted": j.get("publication_date", ""), "salary": j.get("salary", ""), "logo": j.get("company_logo"), "country": "Remote"}
+            for j in r.json().get("jobs", [])]
+
+
+def fetch_arbeitnow(query: str) -> list[dict]:
+    """Europe and remote jobs (public API, no key). The API has no search, so titles are filtered here."""
+    r = httpx.get("https://www.arbeitnow.com/api/job-board-api", headers=UA, timeout=40)
+    r.raise_for_status()
+    words = [w for w in query.lower().split() if len(w) > 2 and w not in {"intern", "internship"}]
+    out = []
+    for j in r.json().get("data", []):
+        if words and not any(w in j["title"].lower() for w in words):
+            continue
+        out.append({"id": f"an-{j['slug'][:60]}", "title": j["title"], "company": j["company_name"], "location": j.get("location", ""),
+                    "remote": bool(j.get("remote")), "description": strip_html(j.get("description", "")), "url": j["url"],
+                    "source": "Arbeitnow", "posted": time.strftime("%Y-%m-%d", time.gmtime(j.get("created_at") or time.time())),
+                    "country": "Germany" if not j.get("remote") else "Remote"})
+    return out
+
+
+def fetch_adzuna(query: str, country: str = "sg") -> list[dict]:
+    """Adzuna (19 countries; needs free ADZUNA_APP_ID / ADZUNA_APP_KEY)."""
+    aid, akey = os.getenv("ADZUNA_APP_ID"), os.getenv("ADZUNA_APP_KEY")
+    if not (aid and akey):
+        return []
+    r = httpx.get(f"https://api.adzuna.com/v1/api/jobs/{country}/search/1", headers=UA, timeout=40,
+                  params={"app_id": aid, "app_key": akey, "what": query, "results_per_page": 30, "max_days_old": 45})
+    r.raise_for_status()
+    return [{"id": f"az-{j['id']}", "title": j["title"], "company": (j.get("company") or {}).get("display_name", ""),
+             "location": (j.get("location") or {}).get("display_name", ""), "remote": False, "description": j.get("description", ""),
+             "url": j.get("redirect_url", ""), "source": "Adzuna", "posted": j.get("created", ""), "lat": j.get("latitude"),
+             "lon": j.get("longitude"), "country": COUNTRY_NAME.get(country, country.upper()),
+             "salary": f"{j['salary_min']:.0f}-{j.get('salary_max', 0):.0f}" if j.get("salary_min") else ""} for j in r.json().get("results", [])]
+
+
+def geocode(q: str) -> dict | None:
+    """Place name -> {lat, lon, label, country} via OpenStreetMap Nominatim, cached forever."""
+    q = (q or "").strip()
+    if not q:
+        return None
+    con = db()
+    row = con.execute("select * from geocache where q=?", (q.lower(),)).fetchone()
+    if row:
+        return dict(row) if row["lat"] is not None else None
+    try:
+        r = httpx.get("https://nominatim.openstreetmap.org/search", headers=UA, timeout=20,
+                      params={"q": q, "format": "json", "limit": 1, "addressdetails": 1, "accept-language": "en"})
+        hit = (r.json() or [None])[0]
+    except Exception:
+        return None  # offline: the caller falls back to the built-in Malaysian places
+    out = {"q": q.lower(), "lat": float(hit["lat"]), "lon": float(hit["lon"]), "label": hit["display_name"][:120],
+           "country": (hit.get("address") or {}).get("country", "")} if hit else {"q": q.lower(), "lat": None, "lon": None, "label": "", "country": ""}
+    con.execute("insert or replace into geocache values(:q,:lat,:lon,:label,:country)", out)
+    con.commit()
+    return out if hit else None
 
 
 def fetch_greenhouse(board: str) -> list[dict]:
@@ -162,7 +237,7 @@ def all_jobs() -> list[dict]:
         key = (r["title"].lower().strip(), r["company"].lower().strip())
         if key not in seen:
             seen.add(key)
-            out.append(dict(r, skills=set(json.loads(r["skills"])), flags=json.loads(r["flags"])))
+            out.append(dict(r, skills=set(json.loads(r["skills"])), flags=json.loads(r["flags"]), country=r["country"] or ("Malaysia" if r["id"].startswith(("js-", "gh-")) else "")))
     return out
 
 

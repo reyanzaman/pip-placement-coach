@@ -1,0 +1,12 @@
+/* compact: dense one-page layout for long CVs */
+body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #111; }
+h1 { font-size: ${h1}pt; margin: 0; }
+.label { margin: 0; }
+.contact { margin: 1pt 0 0 0; color: #333; }
+h2 { font-size: ${h2}pt; margin: ${half}pt 0 1pt 0; color: $accent; border-bottom: 0.5px solid #999; }
+.item { margin: 0 0 1pt 0; }
+.row { margin: 0; }
+.date { color: #444; }
+ul { margin: 0; padding-left: 12pt; }
+li { margin: 0; }
+p { margin: 0; }

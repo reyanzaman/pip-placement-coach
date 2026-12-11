@@ -7,3 +7,5 @@ python-docx
 httpx
 python-multipart
 python-dotenv
+ag-ui-protocol
+playwright

@@ -135,3 +135,24 @@ assert "js-old" not in {j["id"] for j in J.all_jobs()}  # stale listings are hid
 J.fetch_jsearch = real_fetch
 
 print("all core checks passed")
+
+# --- chance of success: monotone in skills, preparing helps, hard stops force Skip
+from unlockd.chance import chance, decide
+job = {"title": "Data Analyst Intern", "skills": {"python", "sql", "power bi"}, "posted": "",
+       "description": "Requirements: must know Python and SQL. Power BI is a plus."}
+weak = {"skills": {"python": "you listed it"}, "ats": 50}
+strong = {"skills": {"python": "Project: x", "sql": "Project: y", "power bi": "Job: z"}, "ats": 90, "letter": True, "interview": 80}
+assert chance(weak, job)["chance"] < chance(strong, job)["chance"]
+d = decide(weak, job)
+assert d["prepared"]["chance"] > d["now"]["chance"] and d["gaps"][0]["skill"] == "sql", d["gaps"]
+visa = {**job, "description": job["description"] + " Applicants must have the right to work in Singapore. No visa sponsorship."}
+r = chance({**strong, "work_rights": ["Malaysia"], "country_of_job": "Singapore"}, visa)
+assert r["band"] == "Skip" and r["stops"], r
+print("chance checks passed")
+
+# --- competitive interview: speech delivery is measured in code
+from unlockd.arena import delivery
+d = delivery("um so basically I built a dashboard and um it helped the team " * 3, 12, True)
+assert d["fillers"] == 9 and d["pace"] == "too fast", d
+assert "wpm" not in delivery("typed answer here", None, False)
+print("arena checks passed")

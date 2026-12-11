@@ -11,7 +11,36 @@ Students give Pip a one-minute brief: their CV (PDF, Word or a phone photo), the
 
 Plan and competition notes: [PLAN.md](PLAN.md) · Evaluation results: [EVAL.md](EVAL.md)
 
-## Run it
+## Pip v2 (Dec 2026): the end-to-end career agent
+
+The flow:
+1. **Brief:** the user gives a CV, LinkedIn PDF, GitHub and portfolio, plus preferences, visa or work rights and location. The location is the current position or a chosen city with a radius, or anywhere.
+2. **Search:** live search across job boards worldwide (Google Jobs per country, Adzuna, Remotive, Arbeitnow).
+3. **Pick:** the user picks jobs.
+4. **Analysis:** a skill-gap analysis, plus an **apply-now vs after-preparing chance** for each job (`unlockd/chance.py`).
+5. **Prepare:** an OpenMAIC classroom with counsellor Maya, AI candidates Arif and Lin, and reviewer Sam. It has slide lectures, quizzes, simulations, a project, discussion, a roundtable debate and Q&A, all with voice. AI-graded checkpoint quizzes prove the skills.
+6. **Projects:** projects published to GitHub (repo + Pages).
+7. **CV:** a JSON Resume editor with 4 ATS-safe templates, PDF/DOCX output, and an export for Reactive Resume.
+8. **Interview:** a regular mock interview, or a **competitive interview** against three AI rivals judged by a blind panel.
+9. **Apply:** cover letters and answers are prepared. Playwright fills the form and **stops for the user's approval** before submitting.
+
+Design and API: [docs/specs/2026-12-11-pip-v2-design.md](docs/specs/2026-12-11-pip-v2-design.md), [docs/specs/api-v2.md](docs/specs/api-v2.md).
+
+| Part | Where | Port |
+|---|---|---|
+| Web app (Next.js + CopilotKit/A2UI + Motion) | `web/` | 3000 |
+| Pip API (FastAPI) | `unlockd/` | 8000 |
+| Classroom (OpenMAIC 1.6, MIT) | `vendor/openmaic` (git clone, not committed) + Docker Postgres on 5434 | 3100 |
+
+**Run it for the judges from this laptop.** This publishes it through Cloudflare quick tunnels; `DEMO_PASSCODE` must be set in `.env`:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo-up.ps1
+```
+The script prints the public link. Open it on any laptop and enter the passcode. Keep this laptop on power and Wi-Fi. New links take about a minute to start answering. `-NoClassroom` skips OpenMAIC, and Pip then uses its built-in mini course.
+
+Checks: `python -m tests.test_core`, `python -m tests.test_prep` (offline), `python tests\arena_live.py` (live, about 2 US cents).
+
+## Run it (v1)
 
 ```powershell
 python -m venv .venv

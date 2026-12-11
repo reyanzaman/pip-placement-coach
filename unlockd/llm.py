@@ -103,8 +103,11 @@ def chat(messages: list[dict], session: str = "-", tools: list | None = None, as
             r = c.chat.completions.create(model=model, **kw)
             break
         except (InternalServerError, APITimeoutError, APIConnectionError, NotFoundError):
-            if last:  # nothing left to fall back to
-                raise
+            if last:  # nothing left to fall back to: two short waits for a passing overload, then give up
+                if attempt >= 2:
+                    raise
+                time.sleep(3 * (attempt + 1))
+                continue
             _model_cool[model] = time.time() + 120  # main model overloaded: use the fallback for the next 2 minutes
         except RateLimitError as e:  # quota hit: park this key, use the backup at once, or wait out a short limit
             m = re.search(r"retry in ([\d.]+)s", str(e)) or re.search(r"retryDelay['\"]?:\s*['\"](\d+)", str(e))

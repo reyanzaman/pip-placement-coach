@@ -1,0 +1,12 @@
+/* modern: accent-coloured name and headings, light weight body */
+body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #1f2937; }
+h1 { font-size: ${h1}pt; margin: 0; color: $accent; }
+.label { margin: 0; color: #374151; font-weight: bold; }
+.contact { margin: 2pt 0 0 0; color: #4b5563; }
+h2 { font-size: ${h2}pt; margin: ${gap}pt 0 3pt 0; color: $accent; border-left: 3px solid $accent; padding-left: 5pt; }
+.item { margin: 0 0 ${half}pt 0; }
+.row { margin: 0; }
+.date { color: #6b7280; }
+ul { margin: 1pt 0 0 0; padding-left: 14pt; }
+li { margin: 0; }
+p { margin: 1pt 0; }

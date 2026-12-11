@@ -1,0 +1,14 @@
+/* elegant: centred header, spaced small-caps headings, thin rules */
+body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #222; }
+.head { text-align: center; }
+h1 { font-size: ${h1}pt; margin: 0; letter-spacing: 1pt; font-weight: normal; }
+.label { margin: 0; font-style: italic; color: #444; }
+.contact { margin: 3pt 0 0 0; color: #444; }
+h2 { font-size: ${h2}pt; margin: ${gap}pt 0 3pt 0; letter-spacing: 1.5pt; text-transform: uppercase; font-weight: normal;
+     color: $accent; border-bottom: 0.5px solid $accent; padding-bottom: 1pt; }
+.item { margin: 0 0 ${half}pt 0; }
+.row { margin: 0; }
+.date { color: #555; font-style: italic; }
+ul { margin: 1pt 0 0 0; padding-left: 14pt; }
+li { margin: 0; }
+p { margin: 1pt 0; }

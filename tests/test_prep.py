@@ -1,0 +1,142 @@
+"""Run: .venv\\Scripts\\python -m tests.test_prep   (plain asserts, offline: no network, no AI calls)"""
+import tempfile
+from pathlib import Path
+
+import pymupdf
+
+from unlockd import cv as cvmod
+from unlockd.apply import JS_FIELDS, field_value, fill_page
+from unlockd.prep import clean_quiz, grade_mcq, project_files, prove
+from unlockd.resume import DEFAULT_META, SHAPE, _clean, body_html, merge_tailored, preview_html, render, validate
+
+# --- a JSON Resume with hostile text
+r = _clean({"basics": {"name": "Aina <script>alert(1)</script> & Co", "email": "aina@example.com", "phone": "+60 12-345 6789",
+                       "location": {"city": "Sepang"}, "profiles": [{"network": "GitHub", "url": "https://github.com/aina"}]},
+            "work": [{"name": "Kedai Data", "position": "Data intern", "startDate": "Jun 2025", "endDate": "Aug 2025",
+                      "highlights": ["Cleaned 3 sales datasets in Python <b>fast</b>"]}],
+            "education": [{"institution": "XMUM", "studyType": "BSc Computer Science"}],
+            "projects": [{"name": "Dashboard", "url": "https://aina.github.io/dash/", "keywords": ["SQL", "Power BI"]}],
+            "skills": [{"name": "Skills", "keywords": ["Python", "SQL"]}]}, SHAPE, "resume")
+r["meta"] = dict(DEFAULT_META)
+
+# --- validation: round trip, unknown keys dropped, bad types/lengths/meta refused
+assert validate(r) == validate(validate(r)) == {**r, "meta": validate(r)["meta"]}
+assert "evil" not in validate({**r, "evil": 1}) and validate({**r, "work": [{**r["work"][0], "x": 1}]})["work"][0].get("x") is None
+for bad, why in (({**r, "work": "nope"}, "list"), ({**r, "basics": {**r["basics"], "name": "x" * 301}}, "too long"),
+                 ({**r, "basics": {**r["basics"], "name": {"a": 1}}}, "text"), ({**r, "meta": {"template": "fancy"}}, "template"),
+                 ({**r, "meta": {"accent": "red;}"}}, "colour"), ({**r, "meta": {"size": 40}}, "between"),
+                 ({**r, "meta": {"sections": ["work", "hobbies"]}}, "sections")):
+    try:
+        validate(bad)
+        raise AssertionError(f"accepted bad resume ({why})")
+    except ValueError as e:
+        assert why in str(e), (why, e)
+assert validate({**r, "meta": {"ats": 5}}, {"ats": 88})["meta"]["ats"] == 88   # server-only fields can't be set by the user
+
+# --- HTML escapes user text, in every template
+for t in ("classic", "modern", "compact", "elegant"):
+    rr = {**r, "meta": {**DEFAULT_META, "template": t}}
+    h = preview_html(rr)
+    assert "<script>" not in h and "&lt;script&gt;" in h and "&lt;b&gt;fast" in h, t
+    assert "<table" not in h and "<h2>Experience</h2>" in h, t
+assert "<h2>Skills</h2>" not in body_html({**r, "meta": {**DEFAULT_META, "sections": ["work"]}})  # sections honoured
+
+# --- PDF: real, selectable text; the ATS X-ray finds the standard headings; DOCX written too
+with tempfile.TemporaryDirectory() as d:
+    for t in ("classic", "elegant"):
+        files = render({**r, "meta": {**DEFAULT_META, "template": t, "font": "Georgia"}}, Path(d) / f"Resume-{t}")
+        with pymupdf.open(Path(d) / files["pdf"]) as doc:
+            text = doc[0].get_text()
+        assert "Aina <script>alert(1)</script> & Co" in text and "Cleaned 3 sales datasets" in text, text[:300]
+        x = cvmod.xray(Path(d) / files["pdf"])
+        assert not [i for i in x["issues"] if "heading" in i or "column" in i or "table" in i], x["issues"]
+        assert (Path(d) / files["docx"]).stat().st_size > 1000
+
+# --- tailoring maps back into JSON Resume and keeps published links + meta
+t = {"summary": "Data student.", "experience": [{"title": "Data intern", "org": "Kedai Data", "dates": "Jun 2025 - Aug 2025",
+                                                 "bullets": ["Cleaned sales data in Python"]}],
+     "projects": [], "skills": ["SQL", "Python"]}
+m = merge_tailored({**r, "meta": {**DEFAULT_META, "template": "modern"}}, t, ["x (mentions aws)"], "js-1")
+assert m["basics"]["summary"] == "Data student." and m["work"][0]["startDate"] == "Jun 2025" and m["work"][0]["endDate"] == "Aug 2025"
+assert m["projects"][0]["url"] == "https://aina.github.io/dash/" and m["meta"]["template"] == "modern" and m["meta"]["job_id"] == "js-1"
+
+# --- checkpoint quiz: validation and MCQ grading by index, letter or text
+q = clean_quiz({"questions": [{"q": f"Q{i}", "kind": "mcq", "options": ["a", "b", "c", "d"], "answer": 2} for i in range(3)] +
+                             [{"q": "Explain", "kind": "short", "answer": "model"}]})
+assert [x["kind"] for x in q] == ["mcq", "mcq", "mcq", "short"]
+assert grade_mcq(q[0], 2) and grade_mcq(q[0], "C)")
+assert grade_mcq(q[0], "c") and not grade_mcq(q[0], "a") and grade_mcq(q[0], "2") and not grade_mcq(q[0], "")
+try:
+    clean_quiz({"questions": [{"q": "x", "kind": "mcq", "options": ["a"], "answer": 3}]})
+    raise AssertionError("accepted a broken quiz")
+except ValueError:
+    pass
+
+# --- evidence upgrades: a checkpoint replaces "you listed it" but never real CV/repo evidence
+S = {"profile": {"skills": {"sql": "you listed it", "python": "CV: Python scripts"}}}
+prove(S, "SQL", "Pip course checkpoint (score 80)")
+prove(S, "Python", "Pip course checkpoint (score 90)")
+prove(S, "Power BI", "Published project https://github.com/aina/dash")
+assert S["profile"]["skills"] == {"sql": "Pip course checkpoint (score 80)", "python": "CV: Python scripts",
+                                  "power bi": "Published project https://github.com/aina/dash"}
+
+# --- GitHub showcase page escapes project text
+files = project_files({"title": "Dash <img src=x onerror=alert(1)>", "template": "bi-dashboard", "skills": ["SQL"], "brief": "b",
+                       "steps": [{"title": "<i>t</i>", "detail": "d"}]}, "aina", "dash")
+assert "<img src=x" not in files["index.html"] and "&lt;i&gt;t" in files["index.html"] and "analysis.sql" in files
+
+# --- form-field heuristics
+data = {"name": "Aina Rahman", "first": "Aina", "last": "Rahman", "email": "aina@example.com", "phone": "+60 12", "why": "Because",
+        "cover_letter": "Dear team", "linkedin": "https://linkedin.com/in/aina", "work_rights": "Yes", "work_rights_yn": "Yes",
+        "sponsor": "No", "sponsor_yn": "No", "cv_file": "C:/cv.pdf", "start": "2027-03", "salary": "Negotiable"}
+for label, kind, key in (("First Name | | first_name | ", "text", "first"), ("Last name*", "text", "last"),
+                         ("Full name", "text", "name"), ("Email address", "email", "email"), ("Mobile number", "tel", "phone"),
+                         ("LinkedIn Profile", "url", "linkedin"), ("Cover letter", "textarea", "cover_letter"),
+                         ("Why do you want to work here?", "textarea", "why"), ("Resume/CV", "file", "cv_file"),
+                         ("Will you require visa sponsorship?", "select", "sponsor"),
+                         ("Are you authorised to work in Malaysia?", "select", "work_rights"), ("Earliest start date", "text", "start")):
+    got = field_value(label, kind, data)
+    assert got and got[0] == key, (label, got)
+assert field_value("Company name", "text", data) is None and field_value("Password", "password", data) is None
+assert field_value("Cover letter (upload)", "file", data) is None and field_value("I agree", "checkbox", data) is None
+assert field_value("Are you authorised to work in Malaysia?", "select", data)[1] == "Yes"
+
+# --- the same heuristics on a real page, when Playwright is installed (local file, nothing leaves the machine)
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+    print("playwright not installed: skipped the browser form check")
+if sync_playwright:
+    form = """<html><body><h1>Apply</h1><form onsubmit="document.title='SUBMITTED';return false">
+      <label for=fn>First name</label><input id=fn name=first_name required>
+      <label>Last name <input name=last></label>
+      <input type=email name=email placeholder="Email">
+      <input name=phone aria-label="Phone number">
+      <label for=c>Cover letter</label><textarea id=c></textarea>
+      <label for=s>Do you need sponsorship?</label><select id=s><option>Select</option><option>Yes</option><option>No</option></select>
+      <label for=cv>Resume</label><input type=file id=cv>
+      <label><input type=checkbox name=consent> I agree</label>
+      <button type=submit>Submit application</button></form></body></html>"""
+    with tempfile.TemporaryDirectory() as d:
+        page_file, pdf = Path(d) / "form.html", Path(d) / "cv.pdf"
+        page_file.write_text(form, encoding="utf-8")
+        doc = pymupdf.open()
+        doc.new_page().insert_text((72, 72), "CV")
+        doc.save(pdf)
+        logs, shots = [], []
+        with sync_playwright() as pw:
+            b = pw.chromium.launch(headless=True)
+            page = b.new_page()
+            page.goto(page_file.as_uri())
+            assert len(page.evaluate(JS_FIELDS)) == 8
+            res = fill_page(page, {**data, "cv_file": str(pdf)}, shots.append, logs.append)
+            assert res["status"] == "awaiting_approval" and res["filled"] == 7, (res, logs)
+            assert page.input_value("#fn") == "Aina" and page.input_value("[name=last]") == "Rahman"
+            assert page.input_value("#c") == "Dear team" and page.input_value("#s") == "No"
+            assert page.evaluate("document.getElementById('cv').files.length") == 1
+            assert not page.is_checked("[name=consent]") and page.title() != "SUBMITTED"   # consent and submit stay with the user
+            assert "Submit application" in logs[-1]
+            b.close()
+
+print("test_prep: all checks passed")

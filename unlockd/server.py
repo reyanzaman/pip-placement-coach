@@ -18,7 +18,7 @@ app = FastAPI(title="Unlockd")
 STATIC = Path(__file__).parent / "static"
 UPLOADS = agent.OUT.parent / "uploads"
 PASSCODE = os.getenv("DEMO_PASSCODE", "")
-if os.getenv("RENDER_EXTERNAL_URL") and not PASSCODE:  # fail closed: never host an open app that spends the owner's tokens
+if (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("PIP_PUBLIC")) and not PASSCODE:  # fail closed: never host an open app that spends the owner's tokens
     raise RuntimeError("DEMO_PASSCODE must be set on the hosted app")
 ALLOWED = {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
 
@@ -259,6 +259,18 @@ def info():
     return {"provider": llm.PROVIDER, "model": llm.MODEL, "voice": llm.TTS_PROVIDER, "voice_ready": llm.voice_ready(),
             "voices": llm.VOICES if llm.TTS_PROVIDER == "gemini" else {}, "default_voice": llm.TTS_VOICE}
 
+
+from . import v2  # noqa: E402  (after _session/_save_upload, which v2 imports lazily)
+app.include_router(v2.router)
+from . import agui  # noqa: E402  AG-UI endpoint for CopilotKit (Ask Pip chat)
+app.include_router(agui.router)
+from . import arena  # noqa: E402  competitive interview
+app.include_router(arena.router)
+try:
+    from . import prep  # noqa: E402  course, projects, resume and apply routes
+    app.include_router(prep.router)
+except ImportError as e:
+    print("prep routes not loaded:", e)
 
 DEMO = Path(__file__).resolve().parent.parent / "demo"
 

@@ -28,7 +28,7 @@ REQUIRED = {
     "skills": "their CV, or their skills and projects if they have no CV",
 }
 
-SYSTEM = """You are Pip, a placement coach for Malaysian university students (pilot: XMUM, Sepang). You are not just an
+SYSTEM = """You are Pip, a career and placement coach for students and graduates anywhere in the world (pilot: XMUM, Malaysia). You are not just an
 application bot: your job is to get the student READY for an internship placement and through it, step by step:
 the right CV, the right projects, applications, interviews, the offer, and the placement paperwork.
 
@@ -404,6 +404,7 @@ def t_mock_interview(S, job_id):
     if not j:
         return {"error": f"No job with id {job_id}"}
     p = S["profile"]
+    S["interview_job"] = job_id  # v2: the readiness score is stored against this job
     return {"role": j["title"], "company": j["company"], "skills_they_want": [nice(s) for s in sorted(j["skills"])],
             "student_has": [nice(s) for s in sorted(set(p["skills"]) & j["skills"])],
             "student_gaps": [nice(s) for s in sorted(j["skills"] - set(p["skills"]))],
@@ -462,6 +463,8 @@ def t_interview_turn(S, company, question_number, score_previous, feedback_previ
         blocks.append({"kind": "question", "text": next_question, "hint": hint})
         title = f"Mock interview · {company} · question {n} of 5"
     else:
+        if S.get("v2") is not None and S.get("interview_job"):  # v2 rescoring uses the practised readiness
+            S["v2"]["interview"][S["interview_job"]] = {"readiness": max(0, min(100, float(readiness or 0))), "turns": 5}
         blocks += [{"kind": "meter", "label": "Interview readiness", "value": readiness or 0, "max": 100},
                    {"kind": "checklist", "items": [{"title": p} for p in (practise or [])[:3]]}]
         title = f"Mock interview · {company} · your result"

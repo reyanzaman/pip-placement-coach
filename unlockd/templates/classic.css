@@ -1,0 +1,12 @@
+/* classic: plain, conservative, ruled section headings */
+body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #111; }
+h1 { font-size: ${h1}pt; margin: 0; }
+.label { margin: 0; color: #333; }
+.contact { margin: 2pt 0 0 0; color: #333; }
+h2 { font-size: ${h2}pt; margin: ${gap}pt 0 2pt 0; padding-bottom: 1pt; border-bottom: 1px solid $accent; text-transform: uppercase; }
+.item { margin: 0 0 ${half}pt 0; }
+.row { margin: 0; }
+.date { color: #444; }
+ul { margin: 1pt 0 0 0; padding-left: 14pt; }
+li { margin: 0; }
+p { margin: 1pt 0; }

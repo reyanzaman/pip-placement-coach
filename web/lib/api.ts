@@ -1,0 +1,139 @@
+// Typed client for the Pip v2 API (docs/specs/api-v2.md). Every call carries X-Passcode;
+// a 401 opens the passcode sheet and retries once the user enters it.
+import type { Application, CheckpointResult, Choice, PipState, Prefs, QuizQuestion, RenderResult, Resume, Stage } from "./types";
+
+const PASS_KEY = "pip-pass";
+const SID_KEY = "pip-sid";
+
+export class NotReadyError extends Error {
+  constructor(public route: string) { super(`${route} is coming online`); }
+}
+export class SessionExpiredError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
+export const passcode = {
+  get: () => (typeof window === "undefined" ? "" : sessionStorage.getItem(PASS_KEY) ?? ""),
+  set: (v: string) => sessionStorage.setItem(PASS_KEY, v),
+};
+export const sid = {
+  get: () => (typeof window === "undefined" ? "" : sessionStorage.getItem(SID_KEY) ?? ""),
+  set: (v: string) => sessionStorage.setItem(SID_KEY, v),
+  clear: () => sessionStorage.removeItem(SID_KEY),
+};
+
+// The passcode sheet registers itself here; api() awaits it on 401.
+type Asker = (wrong: boolean) => Promise<string>;
+let asker: Asker | null = null;
+export function onPasscodeNeeded(fn: Asker | null) { asker = fn; }
+
+type Body = { json?: unknown; form?: FormData; method?: "GET" | "POST" };
+
+async function raw(path: string, b: Body = {}, tries = 0): Promise<Response> {
+  const headers: Record<string, string> = { "X-Passcode": passcode.get() };
+  let body: BodyInit | undefined;
+  if (b.form) body = b.form;
+  else if (b.json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(b.json); }
+  const r = await fetch(path, { method: b.method ?? (body ? "POST" : "GET"), headers, body });
+  if (r.status === 401 && asker && tries < 5) {
+    passcode.set(await asker(tries > 0 || !!passcode.get()));
+    return raw(path, b, tries + 1);
+  }
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({ detail: r.statusText }));
+    const detail = typeof e.detail === "string" ? e.detail : Array.isArray(e.detail) ? "Please check the form" : r.statusText;
+    if (r.status === 404 && /session expired/i.test(detail)) throw new SessionExpiredError(detail);
+    if (r.status === 404 || r.status === 405) throw new NotReadyError(path.split("?")[0]);
+    throw new ApiError(detail || `Error ${r.status}`, r.status);
+  }
+  return r;
+}
+
+async function j<T>(path: string, b: Body = {}): Promise<T> {
+  return (await raw(path, b)).json() as Promise<T>;
+}
+
+const id = () => sid.get();
+const q = (path: string) => `${path}?id=${encodeURIComponent(id())}`;
+
+export const api = {
+  newSession: async () => {
+    const r = await j<{ id: string }>("/api/session", { method: "POST" });
+    sid.set(r.id);
+    return r.id;
+  },
+  info: () => j<{ provider: string; model: string; voice: string; voice_ready: boolean; default_voice: string }>("/api/info"),
+  state: () => j<PipState>(q("/api/v2/state")),
+  stage: (stage: Stage) => j<PipState>("/api/v2/stage", { json: { id: id(), stage } }),
+
+  brief: (prefs: Partial<Prefs> & Record<string, unknown>, files: { cv?: File | null; linkedin?: File | null; extra?: File | null },
+    github: string, portfolio: string, skills = "") => {
+    const f = new FormData();
+    f.set("id", id());
+    f.set("prefs", JSON.stringify(prefs));
+    f.set("github", github);
+    f.set("portfolio", portfolio);
+    f.set("skills", skills);
+    if (files.cv) f.set("cv", files.cv);
+    if (files.linkedin) f.set("linkedin", files.linkedin);
+    if (files.extra) f.set("extra", files.extra);
+    return j<PipState>("/api/v2/brief", { form: f });
+  },
+  search: (remove: string[]) => j<PipState>("/api/v2/search", { json: { id: id(), remove } }),
+  select: (job_ids: string[]) => j<PipState>("/api/v2/select", { json: { id: id(), job_ids } }),
+  plan: (choices: Record<string, Choice>) => j<PipState>("/api/v2/plan", { json: { id: id(), choices } }),
+
+  course: async (job_id: string) => {
+    try { return await j<PipState>("/api/v2/course", { json: { id: id(), job_id } }); }
+    catch (e) { if (e instanceof ApiError && e.status === 409) throw new ApiError("Your course is already building.", 409); throw e; }
+  },
+  quiz: (skill: string) => j<PipState & { questions: QuizQuestion[] }>("/api/v2/quiz", { json: { id: id(), skill } }),
+  checkpoint: (skill: string, answers: { q: string; a: string }[]) =>
+    j<PipState & { result: CheckpointResult }>("/api/v2/checkpoint", { json: { id: id(), skill, answers } }),
+  projects: () => j<PipState>(q("/api/v2/projects")),
+
+  publish: (project_id: string, token: string, repo: string, isPrivate: boolean) =>
+    j<PipState>("/api/v2/projects/publish", { json: { id: id(), project_id, token, repo, private: isPrivate } }),
+  projectDone: (project_id: string, repo_url: string) =>
+    j<PipState>("/api/v2/projects/done", { json: { id: id(), project_id, repo_url } }),
+
+  resume: async () => (await j<{ resume: Resume }>(q("/api/v2/resume"))).resume,  // the route returns the whole state
+  saveResume: (resume: Resume) => j<unknown>("/api/v2/resume", { json: { id: id(), resume } }),
+  tailor: (job_id: string) => j<unknown>("/api/v2/resume/tailor", { json: { id: id(), job_id } }),
+  render: () => j<RenderResult>("/api/v2/resume/render", { json: { id: id() } }),
+  /** The preview needs X-Passcode, so it's fetched and shown via srcdoc rather than an iframe src. */
+  previewHtml: async () => (await raw(q("/api/v2/resume/preview"))).text(),
+  jsonResume: async () => (await raw(q("/api/v2/resume/json"))).blob(),
+
+  applyPrepare: (job_ids: string[]) => j<PipState>("/api/v2/apply/prepare", { json: { id: id(), job_ids } }),
+  applyFill: (job_id: string) => j<PipState>("/api/v2/apply/fill", { json: { id: id(), job_id } }),
+  applySubmit: (job_id: string) => j<PipState>("/api/v2/apply/submit", { json: { id: id(), job_id } }),
+  applyStatus: (job_id: string, status: Application["status"]) => j<PipState>("/api/v2/apply/status", { json: { id: id(), job_id, status } }),
+
+  arenaStart: (job_id: string) => j<PipState>("/api/v2/arena/start", { json: { id: id(), job_id } }),
+  arenaAnswer: (answer: string, seconds: number | null, spoken: boolean) =>
+    j<PipState>("/api/v2/arena/answer", { json: { id: id(), answer, seconds: seconds ?? undefined, spoken } }),
+  arenaJudge: () => j<PipState>("/api/v2/arena/judge", { json: { id: id() } }),
+
+  tts: async (text: string, voice = ""): Promise<Blob | null> => {
+    const r = await raw("/api/tts", { json: { id: id(), text, voice } });
+    return r.status === 204 ? null : r.blob();
+  },
+  demoCv: async () => {
+    const r = await raw("/demo/aina_demo_cv_two_column.pdf");
+    return new File([await r.blob()], "aina_demo_cv_two_column.pdf", { type: "application/pdf" });
+  },
+};
+
+export const fileUrl = (name: string) => `/files/${encodeURIComponent(id())}/${encodeURIComponent(name)}`;
+
+/** Normalise "is this action's state" — some actions return state, others an envelope. */
+export function asState(x: unknown): PipState | null {
+  if (x && typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    if (typeof o.stage === "string" && Array.isArray(o.jobs)) return o as unknown as PipState;
+    if (o.state) return asState(o.state);
+  }
+  return null;
+}
