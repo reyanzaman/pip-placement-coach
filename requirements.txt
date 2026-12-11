@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+openai
+pymupdf
+pytesseract
+python-docx
+httpx
+python-multipart
+python-dotenv

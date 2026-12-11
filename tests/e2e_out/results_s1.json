@@ -1,0 +1,147 @@
+[
+ {
+  "check": "s1 skills found from photo CV",
+  "ok": true,
+  "detail": "10"
+ },
+ {
+  "check": "s1 skill can be removed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 skill can be restored",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 mission time under 60 s",
+  "ok": true,
+  "detail": "49.8s"
+ },
+ {
+  "check": "s1 plan shows 4 tiles",
+  "ok": true,
+  "detail": "4"
+ },
+ {
+  "check": "s1 summary greets by first name",
+  "ok": true,
+  "detail": "Good news, Aina! You currently qualify for 3 roles. Completing the Business dashboard from a public Malaysian dataset project opens 10 more roles. I have prepared 3 applications for you to review and submit. For this week, send the applications, then start the project."
+ },
+ {
+  "check": "s1 job matches listed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 listings say where they came from and how fresh",
+  "ok": true,
+  "detail": "Live from Google Jobs \u00b7 checked 22 min ago"
+ },
+ {
+  "check": "s1 live Google Jobs step ran",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 unlock card shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 three applications prepared",
+  "ok": true,
+  "detail": "3"
+ },
+ {
+  "check": "s1 placement plan has 5 steps",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 CV step done automatically",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip planned the project unasked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip made an interview cheat sheet unasked",
+  "ok": true,
+  "detail": "Interview cheat sheet: RGA Reinsurance Company\nMade for you by Pip\n1. Tell me about a time you gathered and organized complex data.\nMention how you cleaned data"
+ },
+ {
+  "check": "s1 Pip says what it prepared",
+  "ok": true,
+  "detail": "While you look through that, Aina, I went ahead and planned your project and made an interview cheat sheet for RGA Reinsurance Company. They're just below, whenever you're ready."
+ },
+ {
+  "check": "s1 plan points to the ready project plan",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 tailored CV downloads",
+  "ok": true,
+  "detail": "200 93452B"
+ },
+ {
+  "check": "s1 'send applications' step ticks off",
+  "ok": false,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip cheers and suggests what's next",
+  "ok": false,
+  "detail": "First one sent, Aina! 2 to go. Each one only takes a few minutes now."
+ },
+ {
+  "check": "s1 interview asks a question",
+  "ok": true,
+  "detail": "Can you tell me about a time you had to gather and organize data from multiple sources to create a report?\n\nSubmit answer"
+ },
+ {
+  "check": "s1 no internal job ids shown to the student",
+  "ok": true,
+  "detail": "[]"
+ },
+ {
+  "check": "s1 answer scored with coaching",
+  "ok": true,
+  "detail": "Mock interview \u00b7 RGA Reinsurance Company \u00b7 question 2 of 5\nMade for you by Pip\nAnswer 1 score\n4 / 5\nThat was a strong, specific STAR answer with a clear impact metric. To make it even better for a bus"
+ },
+ {
+  "check": "s1 next question asked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 offer guidance rendered",
+  "ok": true,
+  "detail": "Offer and Placement Steps\nMade for you by Pip\nStep 1: Sign Offer Letter\nReview and sign the formal offer letter from the company.\nStep 2: University Paperwork\nSubmit industrial training / university p"
+ },
+ {
+  "check": "s1 offer step ticks off",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 reassuring reply to a worried student",
+  "ok": true,
+  "detail": "It is completely normal to feel nervous, Aina, but you have real project experience to back you up."
+ },
+ {
+  "check": "s1 'what first' gets a guided answer",
+  "ok": true,
+  "detail": "Here are your priority actions for this week, Aina! | Your Weekly Action Plan\nMade for you by Pip\n1. Send applications \u00b7 Review and submit your prepared applications for RGA, Allianz, and Alta Exchange.\n2. Start dashboard project \u00b7 Set up your GitHub rep"
+ },
+ {
+  "check": "s1 no console errors",
+  "ok": true,
+  "detail": "[]"
+ }
+]

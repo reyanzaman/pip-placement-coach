@@ -1,0 +1,193 @@
+"""Job listings: fetch from public sources, store in SQLite, extract skills once at insert time.
+
+CLI:  python -m unlockd.jobs jsearch "software engineer intern"     (needs RAPIDAPI_KEY)
+      python -m unlockd.jobs greenhouse xendit                         (public company board)
+      python -m unlockd.jobs stats
+"""
+import hashlib
+import html
+import ipaddress
+import json
+import socket
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+from .skills import scam_flags, scan
+
+DB = Path(os.getenv("UNLOCKD_DB", Path(__file__).resolve().parent.parent / "data" / "unlockd.db"))
+UA = {"User-Agent": "Unlockd-student-project/0.1 (competition prototype)"}
+
+
+def db() -> sqlite3.Connection:
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    con.execute("""create table if not exists jobs(
+        id text primary key, title text, company text, location text, remote int, description text,
+        url text, apply_email text, source text, posted text, salary text, skills text, flags text, fetched_at real,
+        lat real, lon real, logo text)""")
+    con.execute("create table if not exists spend(ts real, session text, usd real)")
+    return con
+
+
+def strip_html(s: str) -> str:
+    s = re.sub(r"<(br|/p|/li|/h\d)[^>]*>", "\n", s or "", flags=re.I)
+    s = re.sub(r"<li[^>]*>", "\n- ", s, flags=re.I)
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+    return re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n", s)).strip()
+
+
+def save(rows: list[dict]) -> int:
+    con = db()
+    for r in rows:
+        text = f"{r['title']}\n{r['description']}"
+        email = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", r["description"] or "")
+        con.execute("insert or replace into jobs values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            r["id"], r["title"], r["company"], r["location"], int(r.get("remote", False)), r["description"][:12000],
+            r["url"], email.group(0) if email else None, r["source"], r.get("posted", ""), r.get("salary", ""),
+            json.dumps(sorted(scan(text))), json.dumps(scam_flags(text)), time.time(),
+            r.get("lat"), r.get("lon"), r.get("logo")))
+    con.commit()
+    return len(rows)
+
+
+def fetch_jsearch(query: str, pages: int = 2) -> list[dict]:
+    """Google Jobs via JSearch (OpenWebNinja key 'ak_…', or a RapidAPI key). Free tiers cover a few hundred listings."""
+    key = os.getenv("JSEARCH_KEY") or os.environ["RAPIDAPI_KEY"]
+    rapid = not key.startswith("ak_")
+    url = "https://jsearch.p.rapidapi.com/search" if rapid else "https://api.openwebninja.com/jsearch/search"
+    headers = {"x-rapidapi-key": key, "x-rapidapi-host": "jsearch.p.rapidapi.com"} if rapid else {"x-api-key": key}
+    r = httpx.get(url, timeout=60, headers=headers,
+                  params={"query": query, "country": "my", "page": 1, "num_pages": pages, "date_posted": "month"})
+    r.raise_for_status()
+    out = []
+    for j in r.json().get("data", []):
+        lo, hi = j.get("job_min_salary"), j.get("job_max_salary")
+        # the description is often cut short; the highlights and required skills hold the real requirements
+        extra = [f"{k}:\n- " + "\n- ".join(v) for k, v in (j.get("job_highlights") or {}).items() if v]
+        if j.get("job_required_skills"):
+            extra.append("Required skills: " + ", ".join(j["job_required_skills"]))
+        out.append({"id": "js-" + j["job_id"], "title": j.get("job_title", ""), "company": j.get("employer_name", ""),
+                    "location": ", ".join(x for x in [j.get("job_city"), j.get("job_state")] if x) or "Malaysia",
+                    "remote": bool(j.get("job_is_remote")),
+                    "description": "\n\n".join([j.get("job_description", "")] + extra),
+                    "url": j.get("job_apply_link") or j.get("job_google_link", ""), "source": "Google Jobs via JSearch ("
+                    + (j.get("job_publisher") or "?") + ")", "posted": j.get("job_posted_at_datetime_utc", ""),
+                    "salary": j.get("job_salary_string") or (f"{lo}-{hi}/{j.get('job_salary_period', '')}" if lo else ""),
+                    "lat": j.get("job_latitude"), "lon": j.get("job_longitude"), "logo": j.get("employer_logo")})
+    return out
+
+
+SEED_QUERIES = ["software engineer intern", "web developer intern", "data analyst intern", "AI machine learning intern",
+                "UI UX design intern", "digital marketing intern", "finance accounting intern", "business analyst intern",
+                "cybersecurity intern", "mobile app developer intern"]
+
+
+ROLE_QUERY = {"Software / Backend": "software engineer intern", "Data analyst": "data analyst intern",
+              "AI / Machine learning": "AI machine learning intern", "Product": "product management intern",
+              "UX / UI design": "UI UX design intern", "Marketing": "digital marketing intern",
+              "Finance / Accounting": "finance accounting intern"}
+LIVE_TTL = float(os.getenv("LIVE_REFRESH_HOURS", "6")) * 3600  # ponytail: one fetch per role per 6 h keeps the free JSearch quota alive
+
+
+def refresh(role: str) -> dict:
+    """Pull today's listings for this role from Google Jobs into the store, at most once per LIVE_TTL.
+    Raises on network/quota errors; the caller falls back to the stored listings."""
+    q = (ROLE_QUERY.get(role) or f"{role} intern") + " Malaysia"
+    con = db()
+    con.execute("create table if not exists refreshed(query text primary key, at real, n int)")
+    row = con.execute("select at from refreshed where query=?", (q,)).fetchone()
+    if row and time.time() - row["at"] < LIVE_TTL:
+        return {"at": row["at"], "new": 0, "cached": True}
+    if not (os.getenv("JSEARCH_KEY") or os.getenv("RAPIDAPI_KEY")):
+        raise RuntimeError("no JSEARCH_KEY set")
+    rows = fetch_jsearch(q, pages=1)
+    known = {r[0] for r in con.execute("select id from jobs")}
+    save(rows)
+    con.execute("insert or replace into refreshed values(?,?,?)", (q, time.time(), len(rows)))
+    con.commit()
+    return {"at": time.time(), "new": sum(r["id"] not in known for r in rows), "fetched": len(rows), "cached": False}
+
+
+def fetch_greenhouse(board: str) -> list[dict]:
+    """Public Greenhouse job board, Malaysia-based roles only."""
+    r = httpx.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs", params={"content": "true"}, headers=UA, timeout=40)
+    r.raise_for_status()
+    out = []
+    for j in r.json().get("jobs", []):
+        loc = (j.get("location") or {}).get("name", "")
+        if not re.search(r"malaysia|kuala|selangor|penang|johor|\bMY\b", loc, re.I):
+            continue
+        out.append({"id": f"gh-{board}-{j['id']}", "title": j["title"], "company": board.title(), "location": loc,
+                    "remote": "remote" in loc.lower(), "description": strip_html(html.unescape(j.get("content", ""))),
+                    "url": j.get("absolute_url", ""), "source": f"{board.title()} careers (Greenhouse)", "posted": j.get("updated_at", "")})
+    return out
+
+
+def fetch_url(url: str) -> dict:
+    """A single listing the student pasted. Page text is untrusted data."""
+    if not re.match(r"https?://", url):
+        raise ValueError("Please paste a full link starting with http:// or https://")
+    for _ in range(4):  # follow redirects by hand so every hop is checked
+        for info in socket.getaddrinfo(httpx.URL(url).host, None):  # never fetch internal/private addresses
+            if not ipaddress.ip_address(info[4][0]).is_global:
+                raise ValueError("That link points to a private address.")
+        r = httpx.get(url, headers=UA, timeout=30, follow_redirects=False)
+        if not r.is_redirect:
+            break
+        url = str(r.url.join(r.headers["location"]))
+    r.raise_for_status()
+    page = r.text
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+    body = strip_html(re.sub(r"<(script|style|nav|footer)[^>]*>.*?</\1>", " ", page, flags=re.I | re.S))
+    return {"id": "url-" + hashlib.sha1(url.encode()).hexdigest()[:12], "title": strip_html(title.group(1))[:120] if title else url,
+            "company": re.sub(r"^www\.", "", httpx.URL(url).host), "location": "", "description": body[:12000],
+            "url": url, "source": "Pasted by student"}
+
+
+def all_jobs() -> list[dict]:
+    """Every stored listing, with the same job posted on several boards kept once (the most detailed copy)."""
+    rows = db().execute("select * from jobs order by length(skills) desc, length(description) desc").fetchall()
+    old = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 60 * 86400))  # listings over 60 days old are likely filled
+    seen, out = set(), []
+    for r in rows:
+        if r["posted"] and r["posted"][:10] < old:
+            continue
+        key = (r["title"].lower().strip(), r["company"].lower().strip())
+        if key not in seen:
+            seen.add(key)
+            out.append(dict(r, skills=set(json.loads(r["skills"])), flags=json.loads(r["flags"])))
+    return out
+
+
+def get(job_id: str) -> dict | None:
+    r = db().execute("select * from jobs where id=?", (job_id,)).fetchone()
+    return dict(r, skills=set(json.loads(r["skills"])), flags=json.loads(r["flags"])) if r else None
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+    load_dotenv()
+    cmd, *args = sys.argv[1:] or ["stats"]
+    if cmd == "jsearch":
+        print("saved", save(fetch_jsearch(" ".join(args) + " Malaysia")))
+    elif cmd == "seed":  # the demo snapshot: the internship types students search for most
+        for q in SEED_QUERIES:
+            try:
+                print(f"{q}: saved", save(fetch_jsearch(q + " Malaysia", pages=2)))
+            except Exception as e:
+                print(f"{q}: failed ({e})")
+    elif cmd == "greenhouse":
+        print("saved", save(fetch_greenhouse(args[0])))
+    elif cmd == "url":
+        print("saved", save([fetch_url(args[0])]))
+    con = db()
+    print(con.execute("select count(*) from jobs").fetchone()[0], "jobs in", DB)
+    for r in con.execute("select source, count(*) n from jobs group by source order by n desc"):
+        print(f"  {r['n']:4}  {r['source']}")

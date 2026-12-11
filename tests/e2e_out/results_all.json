@@ -1,0 +1,247 @@
+[
+ {
+  "check": "s3 empty brief explains what's missing",
+  "ok": true,
+  "detail": "Pip needs a CV, a LinkedIn PDF, or a few skills."
+ },
+ {
+  "check": "s3 wrong file type rejected kindly",
+  "ok": true,
+  "detail": "notes.txt: please use a PDF, DOCX or image file"
+ },
+ {
+  "check": "s3 can't run with zero skills",
+  "ok": true,
+  "detail": "Keep at least one skill."
+ },
+ {
+  "check": "s3 back returns to the brief",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s3 demo path traversal blocked",
+  "ok": true,
+  "detail": "404"
+ },
+ {
+  "check": "s3 files path traversal blocked",
+  "ok": true,
+  "detail": "404"
+ },
+ {
+  "check": "s3 voice needs a session",
+  "ok": true,
+  "detail": "404"
+ },
+ {
+  "check": "s3 no console errors",
+  "ok": true,
+  "detail": "['Failed to load resource: the server responded with a status of 400 (Bad Request)']"
+ },
+ {
+  "check": "s5 voice returns audio or quiet fallback",
+  "ok": true,
+  "detail": "200"
+ },
+ {
+  "check": "s1 skills found from photo CV",
+  "ok": true,
+  "detail": "10"
+ },
+ {
+  "check": "s1 skill can be removed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 skill can be restored",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 mission time under 60 s",
+  "ok": false,
+  "detail": "76.6s"
+ },
+ {
+  "check": "s1 plan shows 4 tiles",
+  "ok": true,
+  "detail": "4"
+ },
+ {
+  "check": "s1 summary greets by first name",
+  "ok": true,
+  "detail": "Good news, Aina! You currently qualify for 3 roles. Building the business dashboard from a public Malaysian dataset is your best unlock project, and it opens up 10 more roles. I have also prepared 3 applications for you to review and submit. For this week, please review and send the applications, th"
+ },
+ {
+  "check": "s1 job matches listed",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 listings say where they came from and how fresh",
+  "ok": true,
+  "detail": "Live from Google Jobs \u00b7 checked 32 min ago"
+ },
+ {
+  "check": "s1 live Google Jobs step ran",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 unlock card shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 three applications prepared",
+  "ok": true,
+  "detail": "3"
+ },
+ {
+  "check": "s1 each application is a different company",
+  "ok": false,
+  "detail": "['Alta Exchange', '100', 'Allianz Insurance', '100', 'RGA Reinsurance Company', '100']"
+ },
+ {
+  "check": "s1 placement plan has 5 steps",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 CV step done automatically",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip planned the project unasked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip made an interview cheat sheet unasked",
+  "ok": true,
+  "detail": "Interview cheat sheet: RGA Reinsurance Company\nMade for you by Pip\n1. Walk me through a time you analyzed data from multiple sources.\nMention your university pr"
+ },
+ {
+  "check": "s1 Pip says what it prepared",
+  "ok": true,
+  "detail": "While you look through that, Aina, I went ahead and planned your project and made an interview cheat sheet for RGA Reinsurance Company. They're just below, whenever you're ready."
+ },
+ {
+  "check": "s1 plan points to the ready project plan",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 tailored CV downloads",
+  "ok": true,
+  "detail": "200 92486B"
+ },
+ {
+  "check": "s1 'send applications' step ticks off",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 Pip cheers and suggests what's next",
+  "ok": true,
+  "detail": "That\u2019s all 3 sent, Aina. Nice work! Most companies reply within one to three weeks. Meanwhile, the best use of this week: start your project: Business dashboard from a public Malaysian dataset."
+ },
+ {
+  "check": "s1 interview asks a question",
+  "ok": true,
+  "detail": "Tell me about a time you had to gather data from multiple sources and present it to someone who wasn't technical.\n\nKeep your answer focused on a speci"
+ },
+ {
+  "check": "s1 no internal job ids shown to the student",
+  "ok": true,
+  "detail": "[]"
+ },
+ {
+  "check": "s1 answer scored with coaching",
+  "ok": true,
+  "detail": "Mock interview \u00b7 RGA Reinsurance Company \u00b7 question 2 of 5\nMade for you by Pip\nAnswer 1 score\n5 / 5\nFantastic answer, Aina! You used the STAR method clearly, highlighted your technical skills, and tie"
+ },
+ {
+  "check": "s1 next question asked",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 offer guidance rendered",
+  "ok": true,
+  "detail": "Offer and Placement Process\nMade for you by Pip\n1. Review Offer Letter\nCheck start and end dates, stipend, and working hours carefully.\n2. Accept in Writing\nSign and return the official acceptance in "
+ },
+ {
+  "check": "s1 offer step ticks off",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s1 reassuring reply to a worried student",
+  "ok": true,
+  "detail": "It is completely normal to feel nervous, Aina, and even experienced applicants get butterflies before interviews. \n\nThe best trick is to practice your answers out loud just once so the words feel familiar and natural. \n\nWould you like to try the next mock interview question together now?"
+ },
+ {
+  "check": "s1 'what first' gets a guided answer",
+  "ok": true,
+  "detail": "Here is your checklist for the week, Aina\u2014shall we tackle the first application together? | Your Weekly Action Plan\nMade for you by Pip\n1. Send Applications \u00b7 Review and submit the 3 prepared internship applications on your screen.\n2. Start Your Project \u00b7 Set up your public dataset project r"
+ },
+ {
+  "check": "s1 no console errors",
+  "ok": true,
+  "detail": "[]"
+ },
+ {
+  "check": "s2 typed skills shown",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s2 no application tile when not requested",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s2 plan offers to prepare applications",
+  "ok": true,
+  "detail": ""
+ },
+ {
+  "check": "s2 summary has no name-free greeting bug",
+  "ok": true,
+  "detail": "Good news, Mei! You already qualify for 2 roles right now. Completing the Run and measure a real social media campaign project opens up 9 more roles for you. I tailored your CV for the Internship Social Media Marketing Intern role at The Stay Hub Living Sdn Bhd. For this week, review and submit your"
+ },
+ {
+  "check": "s2 Pip asks 'all or specific' or prepares",
+  "ok": true,
+  "detail": "3 packs | I have prepared your application packs for your top three matches with tailored CVs and cover letters ready for your review."
+ },
+ {
+  "check": "s2 no console errors",
+  "ok": true,
+  "detail": "[]"
+ },
+ {
+  "check": "s4 no sideways scroll on a phone",
+  "ok": true,
+  "detail": "390"
+ },
+ {
+  "check": "s6 Pip picks a role and says why",
+  "ok": true,
+  "detail": "You left the role open, so I picked Data analyst: you already qualify for 3 of 22 nearby Data analyst roles. Change it"
+ },
+ {
+  "check": "s6 mission runs for the picked role",
+  "ok": true,
+  "detail": "Data analyst \u00b7 within 40 km of XMUM, Sepang"
+ },
+ {
+  "check": "s6 no console errors",
+  "ok": true,
+  "detail": "[]"
+ }
+]
