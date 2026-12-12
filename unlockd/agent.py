@@ -39,10 +39,16 @@ rather than "ATS" unless they use the term. Use their first name now and then. N
 Your replies are read aloud: under 70 words, plain English, no markdown lists in the text, no emojis.
 End most replies with ONE clear next step or a simple question, so the student always knows what to do next.
 
-WHERE THINGS STAND. The student filled in a brief and confirmed their skills, and the search mission already ran
-(see the [MISSION] message): matches, an Unlock plan and prepared applications are on their screen. Help them move
-forward: explain matches, change the search, plan a project, prepare more applications, run a mock interview,
-explain the offer and placement process. Use tools when needed, and never claim a step you did not run.
+WHERE THINGS STAND. The student filled in a brief and confirmed their skills, and the search already ran (see the
+[MISSION] or [SESSION] note): matches, scores and plans are on their screen. Help them move forward: explain matches,
+change the search, plan a project, prepare more applications, run a mock interview, explain the offer and placement
+process. Use tools when needed, and never claim a step you did not run.
+
+MEMORY. The [SESSION] note is everything Pip knows about this student right now: what they told you (profile, skills,
+experience lines, targets, location), their jobs with scores, the analysis, projects, CV, interviews and applications.
+When a question touches their own data ("what did I tell you about X", "which job did I score best on", "how did my
+interview go"), answer from it and from the earlier conversation, specifically and briefly. Quote its numbers exactly;
+never estimate a new score, percentage or job fact. If something isn't there, say you don't have it yet and how to get it.
 
 GENERATIVE UI: whenever an answer has structure, call render_ui instead of writing it out, then reply with one short
 friendly sentence (the screen carries the detail):
@@ -414,9 +420,14 @@ def t_mock_interview(S, job_id):
         job_id = hit["id"]
     p = S["profile"]
     S["interview_job"] = job_id  # v2: the readiness score is stored against this job
-    from .arena import STRICT, _country, cast  # same per-country names as the competitive interview
-    iv = cast(_country(S, j) if S.get("v2") else "", avoid=first_name(S), n=1)[0]
+    from .arena import IV_VOICE, STRICT, _country, cast, voice_style  # same per-country people as the competitive interview
+    country = _country(S, j) if S.get("v2") else ""
+    iv = cast(country, avoid=first_name(S), n=1, bands=["senior"])[0]  # a new person every time an interview starts
     S["interviewer"] = iv["name"]
+    if S.get("v2") is not None:  # the page shows them as a video-call tile and speaks in their voice
+        S["v2"]["interview"][job_id] = {**S["v2"]["interview"].get(job_id, {}), "interviewer": {
+            **{k: iv[k] for k in ("name", "gender", "voice", "face")}, "voice_style": voice_style(IV_VOICE, country),
+            "started": time.time()}}
     return {"interviewer": {"name": iv["name"], "style": STRICT},
             "role": j["title"], "company": j["company"], "skills_they_want": [nice(s) for s in sorted(j["skills"])],
             "student_has": [nice(s) for s in sorted(set(p["skills"]) & j["skills"])],
@@ -470,6 +481,8 @@ def t_interview_turn(S, company, question_number, score_previous, feedback_previ
     """Fixed interview layout: score + coaching for the last answer, then the next question (or the final report)."""
     n = int(question_number)
     blocks = []
+    if S.get("v2") is not None and S.get("interview_job"):  # the call header shows "Question n of 5"
+        S["v2"]["interview"].setdefault(S["interview_job"], {})["q"] = n
     if n > 1 and feedback_previous:
         blocks += [{"kind": "meter", "label": f"Answer {n - 1} score", "value": score_previous, "max": 5},
                    {"kind": "callout", "tone": "info", "text": feedback_previous}]
@@ -478,7 +491,8 @@ def t_interview_turn(S, company, question_number, score_previous, feedback_previ
         title = f"{S.get('interviewer') or 'Mock interview'} · {company} · question {n} of 5"
     else:
         if S.get("v2") is not None and S.get("interview_job"):  # v2 rescoring uses the practised readiness
-            S["v2"]["interview"][S["interview_job"]] = {"readiness": max(0, min(100, float(readiness or 0))), "turns": 5}
+            S["v2"]["interview"][S["interview_job"]] = {**S["v2"]["interview"].get(S["interview_job"], {}),
+                                                        "readiness": max(0, min(100, float(readiness or 0))), "turns": 5}
         blocks += [{"kind": "meter", "label": "Interview readiness", "value": readiness or 0, "max": 100},
                    {"kind": "checklist", "items": [{"title": p} for p in (practise or [])[:3]]}]
         title = f"Mock interview · {company} · your result"
@@ -504,8 +518,40 @@ def step(S: dict, tool: str) -> dict:
     return e
 
 
-def turn(S: dict, user_text: str, max_steps: int = 10, keep_live: bool = False) -> dict:
+def _clip(t, n: int) -> str:
+    t = str(t or "")
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def history(msgs: list[dict], full: int = 3, budget: int = 10000) -> list[dict]:
+    """Earlier turns as the model sees them: the last `full` turns whole (tool calls included), older turns as the
+    student's words and Pip's reply only, and the oldest dropped first once past `budget` characters.
+    System notes are skipped: a fresh [SESSION] note goes with every turn."""
+    turns: list[list[dict]] = []
+    for m in msgs:
+        if m.get("role") == "user":
+            turns.append([m])
+        elif m.get("role") != "system" and turns:
+            turns[-1].append(m)
+    out = []
+    for i, t in enumerate(turns):
+        if i >= len(turns) - full:
+            out.append(t)
+            continue
+        said = next((m["content"] for m in reversed(t) if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"]), "")
+        out.append([{"role": "user", "content": _clip(t[0].get("content"), 400)}] + ([{"role": "assistant", "content": _clip(said, 400)}] if said else []))
+    size = lambda t: sum(len(json.dumps(m, default=str)) for m in t)  # noqa: E731
+    while len(out) > 1 and sum(map(size, out)) > budget:
+        out.pop(0)
+    return [m for t in out for m in t]
+
+
+def turn(S: dict, user_text: str, max_steps: int = 10, keep_live: bool = False, context: str = "") -> dict:
+    """One chat turn. The model sees the system prompt (+ the session note), a trimmed history and this turn;
+    S["messages"] keeps the full record."""
     n0 = len(S["messages"])  # a failed AI call must not leave a half-finished tool exchange in the history
+    head = [{"role": "system", "content": S["messages"][0]["content"] + ("\n\n" + context if context else "")}]
+    past = history(S["messages"][1:n0])
     S["messages"].append({"role": "user", "content": user_text})
     if not keep_live:  # keep_live: several turns stream into one view (cards and steps keep adding up)
         S["cards"], S["live"] = [], []
@@ -514,7 +560,7 @@ def turn(S: dict, user_text: str, max_steps: int = 10, keep_live: bool = False) 
     reply = ""
     try:
         for _ in range(max_steps):
-            msg = llm.chat(S["messages"], S["id"], tools=TOOLS)
+            msg = llm.chat(head + past + S["messages"][n0:], S["id"], tools=TOOLS)
             # keep the whole message: Gemini 3 needs its tool-call thought_signature sent back unchanged
             S["messages"].append(msg.model_dump(exclude_none=True))
             if not msg.tool_calls:

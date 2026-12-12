@@ -15,7 +15,7 @@ export function Radar({ data, size = 360 }: { data: { skill: string; you: number
   const zero = items.map((_, i) => pt(i, 0.01).join(",")).join(" ");
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   return (
-    <svg viewBox="0 0 300 300" width={size} height={size} style={{ maxWidth: "100%", height: "auto" }} role="img"
+    <svg viewBox="-70 -6 440 312" width={size} height={size * 312 / 440} style={{ maxWidth: "100%", height: "auto" }} role="img"
       aria-label={`Skill radar: ${data.map((d) => `${d.skill}: jobs need ${pct(d.need)}, you ${pct(d.you)}${d.basis ? ` (${d.basis})` : ""}`).join("; ")}`}>
       {[1 / 3, 2 / 3, 1].map((l) => <polygon key={l} points={items.map((_, i) => pt(i, l).join(",")).join(" ")} fill="none" stroke="var(--line-2)" />)}
       {items.map((_, i) => { const [x, y] = pt(i, 1); return <line key={i} x1={C} y1={C} x2={x} y2={y} stroke="var(--line)" />; })}
@@ -28,7 +28,7 @@ export function Radar({ data, size = 360 }: { data: { skill: string; you: number
         return d.skill ? (
           <text key={i} x={x} y={y} textAnchor={x < C - 10 ? "end" : x > C + 10 ? "start" : "middle"} dominantBaseline="middle" fontSize="11" fontWeight="600" fill="var(--ink-2)">
             <title>{`${d.skill}: jobs need ${pct(d.need)}, you ${pct(d.you)}${d.basis ? ` (${d.basis})` : ""}`}</title>
-            {d.skill.length > 16 ? d.skill.slice(0, 15) + "…" : d.skill}
+            {d.skill.length > 20 ? d.skill.slice(0, 19) + "…" : d.skill}
           </text>
         ) : null;
       })}

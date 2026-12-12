@@ -5,8 +5,6 @@ and a roundtable debate, taught by Pip's personas. When OpenMAIC is unreachable 
 built-in course instead (LLM slides per gap skill, url "" so the UI shows the slides itself)."""
 import itertools
 import os
-import random
-import re
 import time
 import uuid
 
@@ -14,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from . import agent, llm
+from . import agent, arena, llm
 from . import jobs as jobsdb
 from .chance import requirements
 from .skills import nice
@@ -25,34 +23,6 @@ OM = (os.getenv("OPENMAIC_URL") or "http://127.0.0.1:3100").rstrip("/")  # OpenM
 OM_PUBLIC = (os.getenv("OPENMAIC_PUBLIC_URL") or OM).rstrip("/")
 POLL_S, MAX_WAIT_S = 4, 45 * 60
 
-# Name pools per country (ISO code): the classroom's cast is drawn at random from the user's own country, so the
-# counsellor and classmates feel local. Multicultural countries mix their communities' names.
-NAMES = {
-    "my": ["Nurul Aisyah", "Hafiz", "Siti", "Amirul", "Wei Jie", "Mei Ling", "Jun Hao", "Priya", "Arjun", "Kavitha", "Farah", "Daniel"],
-    "sg": ["Wei Ling", "Jun Wei", "Hui Min", "Marcus", "Nurul", "Haziq", "Divya", "Rajesh", "Rachel", "Shawn", "Xin Yi", "Farhan"],
-    "id": ["Putri", "Rizky", "Dewi", "Budi", "Ayu", "Fajar", "Sari", "Andi", "Intan", "Bayu"],
-    "ph": ["Maria Clara", "Paolo", "Andrea", "Miguel", "Bea", "Jericho", "Kristine", "Rafael", "Joy", "Carlo"],
-    "th": ["Ploy", "Nattapong", "Siriporn", "Krit", "Pim", "Anan", "Malee", "Somchai", "Fah", "Thanawat"],
-    "vn": ["Linh", "Minh", "Trang", "Huy", "Thao", "Duc", "Ngoc Anh", "Quang", "Mai", "Tuan"],
-    "cn": ["Li Na", "Wang Wei", "Zhang Min", "Chen Hao", "Liu Yang", "Xiao Mei", "Zhou Jie", "Lin Yu", "Huang Lei", "Sun Qian"],
-    "hk": ["Ka Yan", "Chun Kit", "Wing Sze", "Ho Yin", "Mandy", "Kelvin", "Hoi Ying", "Tsz Hin", "Cheryl", "Jason"],
-    "jp": ["Yuki", "Haruto", "Sakura", "Ren", "Aoi", "Sota", "Hina", "Daiki", "Mei", "Kenta"],
-    "in": ["Ananya", "Rohan", "Priya", "Arjun", "Kavya", "Vikram", "Sneha", "Aditya", "Meera", "Karthik"],
-    "bd": ["Nusrat", "Tanvir", "Farzana", "Rafi", "Sadia", "Imran", "Tasnim", "Arif", "Mitu", "Shakil"],
-    "pk": ["Ayesha", "Hamza", "Fatima", "Bilal", "Zainab", "Usman", "Hira", "Ali", "Sana", "Faisal"],
-    "ae": ["Fatima", "Omar", "Mariam", "Khalid", "Noura", "Saeed", "Aisha", "Hamad", "Latifa", "Rashid"],
-    "gb": ["Olivia", "Harry", "Amelia", "Jack", "Isla", "Oliver", "Priya", "Mohammed", "Emily", "George"],
-    "ie": ["Aoife", "Cian", "Siobhan", "Conor", "Niamh", "Sean", "Ciara", "Liam", "Orla", "Darragh"],
-    "us": ["Emma", "Jacob", "Sofia", "Michael", "Ava", "Ethan", "Maya", "Carlos", "Jasmine", "Tyler"],
-    "ca": ["Chloe", "Liam", "Emma", "Noah", "Sophie", "Lucas", "Aanya", "Ethan", "Camille", "Owen"],
-    "au": ["Charlotte", "Jack", "Mia", "Lachlan", "Ruby", "Cooper", "Isla", "Riley", "Zara", "Hamish"],
-    "nz": ["Aroha", "Nikau", "Isla", "Mason", "Ana", "Tama", "Olivia", "Hunter", "Mere", "Finn"],
-    "de": ["Lena", "Lukas", "Hannah", "Jonas", "Mia", "Felix", "Leonie", "Paul", "Emir", "Sophie"],
-    "nl": ["Sanne", "Daan", "Lotte", "Bram", "Fleur", "Sem", "Noor", "Jesse", "Eva", "Thijs"],
-    "fr": ["Camille", "Hugo", "Chloe", "Louis", "Ines", "Lucas", "Manon", "Yanis", "Lea", "Theo"],
-    "es": ["Lucia", "Hugo", "Paula", "Pablo", "Carmen", "Alejandro", "Sofia", "Javier", "Marta", "Diego"],
-    "za": ["Thandiwe", "Sipho", "Naledi", "Thabo", "Lerato", "Pieter", "Zanele", "Kagiso", "Anika", "Lwazi"],
-}
 ROLES = [  # (stable id used by the UI, OpenMAIC role, title, avatar, colour, priority, actions, persona template)
     ("maya", "teacher", "Counsellor", "/avatars/teacher.png", "#2563eb", 10, ["spotlight", "laser", "play_video"],
      "You are {n}, a warm career counsellor for university students looking for internships. You teach "
@@ -76,25 +46,23 @@ _WB = ["wb_open", "wb_close", "wb_draw_text", "wb_draw_shape", "wb_draw_chart", 
        "wb_draw_line", "wb_draw_code", "wb_edit_code", "wb_clear", "wb_delete"]
 
 
-def country_code(S: dict) -> str:
-    """The user's country as an ISO code, from the brief's location (falls back to Malaysia, the campus)."""
-    pr = S["v2"].get("prefs") or {}
-    loc = pr.get("location") or {}
-    c = str(loc.get("country") or "").strip().lower()
-    if c in NAMES:
-        return c
-    text = " ".join([c, str(loc.get("label") or ""), str((S["profile"].get("cv") or {}).get("location") or ""),
-                     *[str(x) for x in pr.get("countries") or []]]).lower()
-    for name, code in jobsdb.COUNTRY_CODE.items():
-        if code in NAMES and re.search(r"\b" + re.escape(name) + r"\b", text):
-            return code
-    return "my"
+BANDS = ["senior", "young", "young", "senior"]  # counsellor, two classmates, reviewer (in ROLES order)
 
 
-def pick_cast(S: dict) -> dict:
-    """Four distinct local names, keyed by the UI's stable ids: {"maya": ..., "arif": ..., "lin": ..., "sam": ...}."""
-    names = random.sample(NAMES[country_code(S)], len(ROLES))
-    return {r[0]: n for r, n in zip(ROLES, names)}
+def pick_people(S: dict) -> dict:
+    """Four fresh local people for a new course, keyed by the UI's stable ids: {"maya": {name, gender, voice, face, ...}}.
+    Drawn from the competitive interview's per-country pools, so names, genders, voices and portraits match."""
+    country = arena._country(S) or "malaysia"  # unknown country: the campus is in Malaysia
+    ppl = arena.cast(country, avoid=agent.first_name(S), n=len(ROLES), bands=BANDS)
+    styles = ["Warm, clear career counsellor; encouraging, steady teaching pace", "Bright, quick student voice",
+              "Careful, thoughtful student voice; measured", "Calm, practical technical reviewer"]
+    return {r[0]: {**p, "voice_style": arena.voice_style(st, country)} for r, p, st in zip(ROLES, ppl, styles)}
+
+
+def pick_cast(S: dict) -> tuple[dict, dict]:
+    """(names by seat id, the people behind them) for a new course."""
+    ppl = pick_people(S)
+    return {k: p["name"] for k, p in ppl.items()}, ppl
 
 
 def personas(cast: dict, slot: int) -> list[dict]:
@@ -307,9 +275,12 @@ def course(b: Course, x_passcode: str | None = Header(None)):
     old = v["course"]
     v["course"] = {"job_id": b.job_id, "status": "queued", "phase": "connect", "progress": 0, "message": "Starting",
                    "url": "", "embed_url": "", "scenes": 0, "total": 0, "slides": [], "source": "", "notice": "",
-                   # the cast previewed on the page teaches this course; a finished course's next one gets new faces
-                   "cast": old.get("cast") if old.get("cast") and old.get("status") != "succeeded" else pick_cast(S),
                    "checkpoints": old.get("checkpoints", {}), "feedback": old.get("feedback", {})}
+    # the cast previewed on the page teaches this course; a finished (or older, faceless) course's next one gets new people
+    if old.get("people") and old.get("status") != "succeeded":
+        v["course"].update(cast=old["cast"], people=old["people"])
+    else:
+        v["course"]["cast"], v["course"]["people"] = pick_cast(S)
     v["stage"] = "prepare"
     background(S, run_course, b.job_id)
     return state(S)
@@ -324,6 +295,6 @@ def cast(b: CastRef, x_passcode: str | None = Header(None)):
     """The classroom's cast for the page before a course starts (random, local to the user's country)."""
     S = session(b.id, x_passcode)
     co = S["v2"]["course"]
-    if not co.get("cast"):
-        co["cast"] = pick_cast(S)
+    if not co.get("people"):
+        co["cast"], co["people"] = pick_cast(S)
     return state(S)

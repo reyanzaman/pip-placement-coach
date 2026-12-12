@@ -70,15 +70,13 @@ function FileRow({ id, label, hint, file, accept, onFile, err }: { id: string; l
   );
 }
 
+/** The parts of the sample brief that don't depend on who the student is. The person (name, city, experience, CV)
+ *  is a random fictional student from the server, matched to the first search country. */
 const SAMPLE = {
   github: "octocat", // GitHub's own demo account: public and not a real person
   portfolio: "https://example.com",  // reserved demo domain: loads, but holds no real person's data
   skills: "Pandas, Power BI, Statistics",
-  experience: "Part-time tutor, Bright Minds Tuition Centre (6 months, 2025): taught maths and Excel to 12 students a week.\n" +
-    "Campus Shuttle Tracker (3 months): built a Flask web app in Python with SQL, used by 40 students.\n" +
-    "Cleaned and charted survey data in Excel for the XMUM Computing Society.",
-  roles: ["Data analyst", "Software / Backend"], city: "Sepang, Malaysia", radius: 40, months: 6, salary: 1200,
-  countries: ["Malaysia", "Singapore"], rights: ["Malaysia"],
+  roles: ["Data analyst", "Software / Backend"], radius: 40, months: 6,
 };
 
 export function Brief() {
@@ -114,6 +112,7 @@ export function Brief() {
   const [tried, setTried] = useState(false);   // show every error only after the first submit
   const [formErr, setFormErr] = useState("");
   const [filling, setFilling] = useState<string>("");  // id of the field the sample is filling now
+  const [sampleName, setSampleName] = useState("");
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<Step[] | null>(null);
   const cancel = useRef(false);  // "Stop" on the sample fill
@@ -228,29 +227,35 @@ export function Brief() {
 
     try {
       await focus("cv-file");
-      setLinkedin(null); setExtra(null);
-      const f = await act(() => api.demoCv(), { quiet: true });
+      setLinkedin(null); setExtra(null); setSampleName("");
+      const country = countries[0] ?? "Malaysia";
+      const got = await act(() => api.sample(country), { quiet: true });
       check();
-      if (f) setCv(f);
+      if (!got) { setFilling(""); return; }  // the toast says why; nothing half-filled
+      const who = got.who;
+      setSampleName(who.name);
+      setCv(got.cv); setErrs((e) => ({ ...e, cv: undefined, docs: undefined }));
       await beat();
       setGithub(""); setPortfolio(""); setTypedSkills(""); setExperience("");
       await type("gh", setGithub, SAMPLE.github, 1, 45);
       await type("pf", setPortfolio, SAMPLE.portfolio, 2);
       await type("sk", setTypedSkills, SAMPLE.skills, 1, 30);
-      await type("exp", setExperience, SAMPLE.experience, 4, 16);
+      await type("exp", setExperience, who.experience, 4, 16);
       await beat();
       await pop("role-add", setRoles, SAMPLE.roles);
       await focus("jobtype"); setJobType("internship"); await beat();
       await focus("st-m"); setStart(nextQuarter()); await beat();
       await count("mo", (v) => setMonths(v), SAMPLE.months);
-      await count("sal", (v) => setSalary(v), SAMPLE.salary);
+      await count("sal", (v) => setSalary(v || null), who.salary);
       await focus("locmode"); setMode("city"); await beat();
-      await type("city", setCity, SAMPLE.city, 1, 35);
+      await type("city", setCity, who.city, 1, 35);
       await count("rad", setRadius, SAMPLE.radius, radius, 24);
       await focus("remote"); setRemote(true); await beat();
-      await pop("countries", setCountries, SAMPLE.countries);
-      await pop("rights", setRights, SAMPLE.rights);
-      await focus("sponsor"); setSponsor(true); await beat();
+      const home = SEARCH_COUNTRIES.includes(who.country) ? who.country : "Malaysia";
+      const abroad = home === "Malaysia" ? ["Singapore"] : [];  // a Malaysian student often looks across the causeway too
+      await pop("countries", setCountries, [home, ...abroad]);
+      await pop("rights", setRights, [home]);
+      await focus("sponsor"); setSponsor(abroad.length > 0); await beat();
     } catch (e) { if (e !== STOP) throw e; }
     setFilling("");
     if (!quick && !cancel.current) document.getElementById("brief-go")?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -331,10 +336,10 @@ export function Brief() {
           <p className="lead">Tell me who you are and where you want to work. I&apos;ll find live jobs, show your real chances, and help you close the gaps. You press submit, always.</p>
           <div className="row">
             <Button variant="primary" onClick={sample} disabled={!!filling}>
-              {filling ? <Working label="Filling in Aina's brief…" /> : <><Icon name="sparkle" />Try with a sample student</>}
+              {filling ? <Working label={sampleName ? `Filling in ${sampleName}'s brief…` : "Finding a sample student…"} /> : <><Icon name="sparkle" />Try with a sample student</>}
             </Button>
             {filling ? <Button variant="ghost" size="sm" onClick={() => { cancel.current = true; setFilling(""); }}>Stop</Button>
-              : <span className="tiny">Aina is fictional: no real personal data.</span>}
+              : <span className="tiny">A random, fictional student from {countries[0] ?? "Malaysia"}: no real personal data.</span>}
           </div>
         </div>
         <div className="art" style={{ display: "grid", placeItems: "center" }}><PipAvatar mood={filling ? "thinking" : "idle"} size={140} /></div>

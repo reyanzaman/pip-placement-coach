@@ -53,7 +53,10 @@ export interface Analysis {
 
 export type Choice = "apply" | "prepare";
 
+/** A generated person (Track 1: classroom cast, interviewers). */
+export interface Person { name: string; gender?: "m" | "f"; face?: string; voice?: string; voice_style?: string }
 export interface Course {
+  people?: Partial<Record<"maya" | "arif" | "lin" | "sam", Person>>; // the course's people by seat id
   job_id?: string; status: "idle" | "queued" | "running" | "succeeded" | "failed"; progress: number;
   message?: string; url?: string; embed_url?: string; scenes?: number; checkpoints: Record<string, number>;
   source?: string; slides?: Slide[];
@@ -104,7 +107,7 @@ export interface PipState {
   stage: Stage; busy: boolean; steps: Step[]; profile: Profile; jobs: JobCard[]; selected: string[];
   analysis: Analysis | null; plan: Record<string, Choice>; course: Course; projects: Project[];
   resume: Resume | null; applications: Record<string, Application>;
-  interview: Record<string, { readiness: number; turns: number }>;
+  interview: Record<string, { readiness: number; turns: number; mode?: string; rank?: number; q?: number; interviewer?: Person & { started?: boolean } }>;
   spend_usd: number; model: string; fresh?: { at?: number; count?: number }; arena?: Arena | null;
 }
 
@@ -120,7 +123,7 @@ export interface CheckpointResult { score: number; feedback: { q: string; correc
 export interface RenderResult { pdf: string; docx: string; ats?: number | { score?: number }; xray?: { issues: string[] } }
 
 // Competitive interview (unlockd/arena.py)
-export interface ArenaCandidate { key: string; name: string; you?: boolean; background?: string; months?: number; skills?: string[]; style?: string; voice?: string; gender?: "m" | "f"; persona?: { vibe: string; traits: string } }
+export interface ArenaCandidate { face?: string; voice_style?: string; key: string; name: string; you?: boolean; background?: string; months?: number; skills?: string[]; style?: string; voice?: string; gender?: "m" | "f"; persona?: { vibe: string; traits: string } }
 export interface ArenaQuestion { kind: "behavioural" | "technical" | "situational" | "why"; text: string }
 export interface ArenaDelivery { spoken: boolean; words: number; fillers: number; wpm: number; pace: string }
 export interface ArenaExchange { q: string; a: string }
@@ -133,8 +136,47 @@ export interface ArenaBoardRow { key: string; name: string; you: boolean; total:
 export interface ArenaResult { winner: string; you_won: boolean; rank: number; market_note: string; board: ArenaBoardRow[]; why: { vs: string; you: boolean; margin: number; edges: string[] }[] }
 export interface Arena {
   job_id: string; title: string; company: string; where: string; year: string;
-  interviewer: { name: string; title: string; style: string; voice: string; gender?: "m" | "f" };
+  interviewer: { name: string; title: string; style: string; voice: string; gender?: "m" | "f"; face?: string; voice_style?: string };
   candidates: ArenaCandidate[]; questions: ArenaQuestion[]; turn: number;
   status: "answering" | "judging" | "done"; rounds: ArenaRound[]; result: ArenaResult | null;
   est_minutes?: number; asks_left?: number; probes_left?: number;
 }
+
+// "Try with a sample student" (GET /api/v2/sample): a random fictional persona matching the country
+export interface SamplePersona { name: string; country: string; city: string; salary: number; experience: string }
+
+// CV rating against cited benchmarks (GET /api/v2/resume/rating), computed in code
+export interface RatingSource { name: string; url: string; kind: "industry data" | "survey" | "official" }
+export interface RatingMeasure {
+  key: string; label: string; value: string; verdict: "ahead" | "typical" | "behind" | "met" | "below" | "info"; peer: boolean;
+  note: string; fix: string; you: number | null; mark: number | null; mark_label: string; band: [number, number] | null; source: RatingSource;
+}
+export interface CvRating {
+  overall: { label: "Ahead of most" | "Typical" | "Behind most"; ahead: number; behind: number; of: number; met: number; benchmarks: number; text: string };
+  measures: RatingMeasure[]; context: { text: string; source: RatingSource }[]; fixes: string[];
+}
+
+// ATS X-ray (GET /api/v2/resume/xray): the original upload vs Pip's CV, parsed alike in code
+export type XraySpanKind = "head" | "lost" | "kw" | "contact" | "junk";
+export interface XrayLine { t: string; spans: [number, number, XraySpanKind][]; seams: number[]; mixed: boolean }
+export interface XraySide {
+  file: string; kind: "pdf" | "docx" | "image" | "scanned"; score: number; lost: { points: number; what: string; why: string }[];
+  lines: XrayLine[]; more_lines: number; order: "across" | "stream"; sections: { name: string; line: number | null }[];
+  contact: { email: number | null; phone: number | null };
+  layout: { columns: boolean; merged: number; tables: number; images: number; pages: number };
+  keywords: { matched: string[]; missing: string[]; pct: number; names: Record<string, string> } | null; note: string; ocr: string;
+}
+export interface AtsXray { job: { id: string; title: string; company: string } | null; before: XraySide | null; before_reason: string; after: XraySide; delta: number | null }
+
+// Unlock engine per project (attached as project.unlock on the Projects stage), computed in code over the searched listings
+export interface UnlockJob { id: string; title: string; company: string; logo: string; chosen?: boolean }
+export interface Unlock {
+  total: number; now: number; after: number; gained: number; pct: number | null;
+  new_skills: string[]; proves: string[]; examples: UnlockJob[];
+  lift: (UnlockJob & { before: number; after: number })[];
+}
+export type UnlockProject = Project & { unlock?: Unlock };
+
+// "What Pip did" activity log (GET /api/v2/trace)
+export interface TraceStep { tool: string; label: string; summary: string; at: number; ms: number | null; status: "running" | "done" | "error" | "blocked"; kind: "ai" | "code"; ai_calls: number }
+export interface Trace { steps: TraceStep[]; count: number; ai_calls: number; busy: boolean; spend_usd: number; model: string }

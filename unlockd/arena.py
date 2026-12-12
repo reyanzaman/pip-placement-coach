@@ -8,10 +8,12 @@ Fairness rules (enforced here, not left to the model):
 Names, genders, voices and personalities are drawn here from per-country pools with a fresh random seed every round;
 the model only writes words around them.
 """
+import json
 import random
 import re
 import threading
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
@@ -88,23 +90,84 @@ NAMES = {
         "Filipino": ("Juan dela Cruz, Mark Santos, Paolo Reyes, Carlo Mendoza, Miguel Bautista", "Maria Santos, Angelica Cruz, Patricia Reyes, Kristine Garcia, Bea Villanueva")},
     "china": {
         "Chinese": ("Wang Hao, Li Wei, Zhang Yifan, Liu Yang, Chen Jie, Zhao Lei", "Li Na, Wang Fang, Zhang Xinyi, Liu Mengyao, Chen Jing, Zhou Yuqi")},
-    "": {
-        "International": ("Daniel Okafor, Lucas Silva, Ahmed Hassan, Kenji Sato, Mateo Rossi, Ravi Menon",
-                          "Sara Johansson, Amira Haddad, Yuki Tanaka, Elena Petrova, Fatima Ali, Grace Mwangi")},
+    "hong kong": {
+        "Cantonese": ("Chan Chun Kit, Wong Ho Yin, Lau Tsz Hin, Cheung Ka Lok, Kelvin Leung", "Chan Wing Sze, Wong Hoi Ying, Mandy Lau, Cheryl Ho, Ng Ka Yan")},
+    "japan": {
+        "Japanese": ("Haruto Sato, Ren Suzuki, Sota Takahashi, Daiki Ito, Kenta Watanabe", "Yuki Tanaka, Sakura Yamamoto, Aoi Nakamura, Hina Kobayashi, Mei Kato")},
+    "thailand": {
+        "Thai": ("Nattapong Srisuk, Krit Chaiyaporn, Thanawat Boonmee, Anan Rattanakul", "Siriporn Wongsa, Ploy Kittisak, Malee Somboon, Pimchanok Suwan")},
+    "vietnam": {
+        "Vietnamese": ("Nguyen Minh Duc, Tran Quang Huy, Le Van Tuan, Pham Duc Anh", "Nguyen Thu Trang, Tran Ngoc Anh, Le Thi Mai, Pham Phuong Thao")},
+    "bangladesh": {
+        "Bangladeshi": ("Tanvir Hasan, Rafi Ahmed, Imran Hossain, Shakil Rahman", "Nusrat Jahan, Farzana Akter, Sadia Islam, Tasnim Chowdhury")},
+    "pakistan": {
+        "Pakistani": ("Hamza Malik, Bilal Ahmed, Usman Tariq, Faisal Khan", "Ayesha Siddiqui, Fatima Raza, Zainab Hussain, Hira Qureshi")},
+    "united arab emirates": {
+        "Emirati and Arab": ("Omar Al Mansoori, Khalid Al Nuaimi, Saeed Haddad, Rashid Al Suwaidi", "Mariam Al Hashimi, Noura Al Ali, Latifa Saleh, Aisha Al Marzouqi"),
+        "South Asian expat": ("Arjun Nair, Faisal Sheikh", "Priya Menon, Sana Qureshi")},
+    "ireland": {
+        "Irish": ("Cian Murphy, Conor Byrne, Sean Kelly, Darragh O'Brien", "Aoife Walsh, Siobhan Ryan, Niamh O'Connor, Ciara Doyle")},
+    "new zealand": {
+        "Pakeha": ("Mason Taylor, Hunter Wilson, Finn Clarke", "Olivia Thompson, Isla Brown, Ruby Walker"),
+        "Maori and Pasifika": ("Nikau Parata, Tama Ngata", "Aroha Tipene, Mere Rangi")},
+    "germany": {
+        "German": ("Lukas Becker, Jonas Fischer, Felix Wagner, Paul Schneider", "Lena Hoffmann, Hannah Weber, Leonie Schulz, Sophie Koch"),
+        "Turkish German": ("Emir Yilmaz, Can Demir", "Elif Kaya, Selin Aydin")},
+    "netherlands": {
+        "Dutch": ("Daan de Vries, Bram Jansen, Sem Bakker, Thijs Visser", "Sanne de Jong, Lotte Smit, Fleur Mulder, Noor van Dijk")},
+    "france": {
+        "French": ("Hugo Martin, Louis Bernard, Lucas Dubois, Theo Moreau", "Camille Laurent, Chloe Lefebvre, Manon Girard, Lea Roux"),
+        "Maghrebi French": ("Yanis Benali, Karim Haddad", "Ines Belkacem, Sarah Mansouri")},
+    "spain": {
+        "Spanish": ("Pablo Garcia, Alejandro Lopez, Javier Martin, Diego Sanchez", "Lucia Fernandez, Paula Gomez, Carmen Ruiz, Marta Diaz")},
+    "south africa": {
+        "Black South African": ("Sipho Ndlovu, Thabo Mokoena, Kagiso Molefe, Lwazi Dlamini", "Thandiwe Nkosi, Naledi Khumalo, Lerato Mahlangu, Zanele Zulu"),
+        "White South African": ("Pieter van der Merwe, Johan Botha", "Anika Pretorius, Carla du Toit")},
+    "": {  # anywhere else: an international mix
+        "European": ("Mateo Rossi, Lukas Novak, Erik Johansson", "Sara Johansson, Elena Petrova, Anna Kowalska"),
+        "African": ("Daniel Okafor, Kwame Asante", "Grace Mwangi, Amara Diallo"),
+        "Middle Eastern": ("Ahmed Hassan, Yousef Khalil", "Amira Haddad, Fatima Ali"),
+        "East Asian": ("Kenji Sato, Wei Zhang", "Yuki Tanaka, Min-ji Park"),
+        "South Asian": ("Ravi Menon, Arjun Mehta", "Ananya Rao, Sana Iqbal"),
+        "Latin American": ("Lucas Silva, Diego Morales", "Camila Torres, Valentina Rojas")},
 }
-ALIAS = {"uk": "united kingdom", "england": "united kingdom", "scotland": "united kingdom", "wales": "united kingdom", "gb": "united kingdom",
+# Which portrait set (web/public/faces/manifest.json, made by scripts/make_faces.py) fits each community.
+FACE_GROUP = {"Malay": "malay", "Javanese": "malay", "Sundanese and others": "malay", "Chinese": "chinese", "Cantonese": "chinese",
+              "Chinese Indonesian": "chinese", "Japanese": "chinese", "East Asian": "chinese", "Asian American": "chinese",
+              "Asian Australian": "chinese", "Asian Canadian": "chinese", "Indian": "indian", "British Asian": "indian",
+              "North Indian": "indian", "South Indian": "indian", "West and East Indian": "indian", "Bangladeshi": "indian",
+              "Pakistani": "indian", "South Asian expat": "indian", "South Asian": "indian", "Filipino": "sea", "Thai": "sea",
+              "Vietnamese": "sea", "Maori and Pasifika": "sea", "Black British": "black", "African American": "black",
+              "Black South African": "black", "African": "black", "Hispanic American": "hispanic", "Latin American": "hispanic",
+              "Emirati and Arab": "mideast", "Middle Eastern": "mideast", "Maghrebi French": "mideast", "Turkish German": "mideast"}
+ALIAS = {**{code: name for name, code in jobsdb.COUNTRY_CODE.items() if len(name) > 3},
+         "gb": "united kingdom", "uk": "united kingdom", "england": "united kingdom", "scotland": "united kingdom", "wales": "united kingdom",
          "great britain": "united kingdom", "us": "united states", "usa": "united states", "america": "united states",
-         "my": "malaysia", "sg": "singapore", "in": "india", "au": "australia", "ca": "canada", "id": "indonesia", "ph": "philippines", "cn": "china"}
+         "ae": "united arab emirates", "uae": "united arab emirates"}
 LOCAL_ENGLISH = {"malaysia": "Malaysian English (an occasional 'lah' or 'can' slips in)", "singapore": "Singaporean English (an occasional 'lah' slips in)",
                  "india": "Indian English", "united kingdom": "British English", "australia": "Australian English",
-                 "philippines": "Filipino English", "united states": "American English", "canada": "Canadian English"}
+                 "philippines": "Filipino English", "united states": "American English", "canada": "Canadian English",
+                 "ireland": "Irish English", "new zealand": "New Zealand English", "south africa": "South African English"}
+ACCENT = {"malaysia": "Malaysian", "singapore": "Singaporean", "india": "Indian", "united kingdom": "British", "australia": "Australian",
+          "philippines": "Filipino", "united states": "American", "canada": "Canadian", "ireland": "Irish", "new zealand": "New Zealand",
+          "south africa": "South African", "indonesia": "Indonesian", "china": "Mandarin Chinese", "hong kong": "Hong Kong",
+          "japan": "Japanese", "thailand": "Thai", "vietnam": "Vietnamese", "bangladesh": "Bangladeshi", "pakistan": "Pakistani",
+          "germany": "German", "netherlands": "Dutch", "france": "French", "spain": "Spanish"}
 
 # Personality pieces, drawn per rival per round so the panel room is different every time.
-CONFIDENCE = [("Shy", "shy and soft-spoken; hesitates, under-sells their own work, apologises once ('sorry, let me rephrase')"),
-              ("Nervous", "nervous at the start, speeds up when anxious, settles once on familiar ground"),
-              ("Calm", "calm and steady, measured pace, rarely flustered"),
-              ("Confident", "confident and direct, makes eye contact, sometimes too sure of themself"),
-              ("Cocky", "very confident, borders on cocky, oversells a little and name-drops tools")]
+# (vibe, how they behave, how the voice model should say it)
+CONFIDENCE = [("Shy", "shy and soft-spoken; hesitates, under-sells their own work, apologises once ('sorry, let me rephrase')",
+               "Soft, quiet and a little hesitant; small pauses, unsure at times, trails off"),
+              ("Nervous", "nervous at the start, speeds up when anxious, settles once on familiar ground",
+               "Slightly tense and quick at first, a nervous breath or two, then steadier"),
+              ("Calm", "calm and steady, measured pace, rarely flustered", "Calm, even and unhurried; relaxed, steady pace"),
+              ("Confident", "confident and direct, sometimes too sure of themself", "Confident and direct; clear, natural energy"),
+              ("Cocky", "very confident, borders on cocky, oversells a little and name-drops tools",
+               "Very self-assured, slightly smug; quick pace, leans on key words"),
+              ("Over-prepared", "over-prepared: answers sound rehearsed, names frameworks, a bit stiff when pushed off-script",
+               "Polished but a bit stiff, like reciting prepared notes; precise diction"),
+              ("Rambling", "friendly and chatty; drifts into side stories and has to find the point again",
+               "Friendly and chatty; casual, speeds up and slows down, wanders a little")]
 LENGTH = ["keeps answers short, sometimes too short", "medium-length answers", "tends to ramble and add a side story"]
 HABITS = ["says 'um' and 'like' a fair bit", "starts most answers with 'So,'", "repeats the question back before answering",
           "says 'basically' and 'actually' a lot", "corrects themself mid-sentence", "trails off with '...' while thinking",
@@ -115,37 +178,75 @@ SLIPS = ["forgets to give a result or a number in one answer", "misuses one tech
 ROLES = {"rival_strong": "stronger on the job's missing skills, slightly weaker at explaining",
          "rival_peer": "almost the same profile as the real candidate",
          "rival_talker": "weaker technically but a polished, persuasive speaker"}
-STRICT = ("strict, modern interviewer: terse, neutral, never gushes or says 'great answer'; probes vague answers "
-          "('Be specific: what did YOU do?', 'What was the number?'); professional and fair")
+STRICT = ("strict but fair, modern interviewer: brief natural acknowledgements ('Okay.', 'Right, thanks.'), neutral, never "
+          "gushes or says 'great answer'; probes vague answers ('Be specific: what did YOU do?', 'What was the number?'), "
+          "sometimes cuts in; professional, human, no small talk")
+IV_VOICE = "Professional interviewer: measured, crisp and neutral; polite but not warm or salesy; unhurried"
+SENIOR_VOICES = {"m": ["Charon", "Achird"], "f": ["Kore", "Sulafat"]}  # interviewers and counsellors sound older first
+
+
+def _faces() -> dict:
+    d = Path(__file__).resolve().parent.parent / "web" / "public" / "faces"
+    try:
+        m = json.loads((d / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return {}  # no avatars yet: the page draws initials
+    # only files that really exist, so a half-made set never shows a broken image
+    return {g: {s: {b: [f for f in fs if (d / f).exists()] for b, fs in bands.items()} for s, bands in sx.items()} for g, sx in m.items()}
+
+
+FACES = _faces()
 
 
 def _country(S: dict, job: dict | None = None) -> str:
     """Where the user is from: the brief's location, then their target countries, then the job's country."""
     pr = S["v2"].get("prefs") or {}
     loc = pr.get("location") if isinstance(pr.get("location"), dict) else {}
+    cv_loc = str(((S.get("profile") or {}).get("cv") or {}).get("location") or "")
     for c in [loc.get("country"), *(pr.get("countries") or []), (job or {}).get("country")]:
         c = str(c or "").strip().lower()
         c = ALIAS.get(c, c)
         if c and c in NAMES:
             return c
+    text = f"{loc.get('label') or ''} {cv_loc}".lower()  # "Leeds, United Kingdom", "Sepang, Malaysia"
+    for c in sorted({*NAMES, *ALIAS} - {""}, key=len, reverse=True):
+        if len(c) > 3 and re.search(r"\b" + re.escape(c) + r"\b", text):
+            return ALIAS.get(c, c)
     return ""
 
 
-def cast(country: str, avoid: str = "", n: int = 4, rng: random.Random | None = None) -> list[dict]:
-    """n distinct people from the country's pool, mixing its groups; genders capped so everyone gets their own voice."""
+def cast(country: str, avoid: str = "", n: int = 4, rng: random.Random | None = None, bands: list[str] | None = None) -> list[dict]:
+    """n distinct people from the country's pool, mixing its groups; genders capped so everyone gets their own voice.
+    bands[i] is "senior" (interviewer, counsellor: 30-50) or "young" (a candidate, 20-23); each person gets a portrait
+    of their own community, gender and age that nobody else in this cast has."""
     rng = rng or random.Random()
+    bands = bands or ["senior"] + ["young"] * (n - 1)
     groups = list(NAMES.get(country, NAMES[""]).items())
     rng.shuffle(groups)
-    left, used, out = {k: list(v) for k, v in VOICES.items()}, {avoid.lower()} - {""}, []
+    left, used, out, seen = {k: list(v) for k, v in VOICES.items()}, {avoid.lower()} - {""}, [], set()
     for i in range(n):
         group, (m, f) = groups[i % len(groups)]
-        sex = rng.choice([s for s in "mf" if left[s]])
+        band = bands[i] if i < len(bands) else "young"
+        cell = lambda s: [x for x in FACES.get(FACE_GROUP.get(group, "white"), {}).get(s, {}).get(band, []) if x not in seen]
+        sexes = [s for s in "mf" if left[s]]
+        sex = rng.choice([s for s in sexes if cell(s)] or sexes)  # prefer a gender with an unused face left
         names = [x.strip() for x in (m if sex == "m" else f).split(",")]
         names = [x for x in names if not used & {x.lower(), *x.lower().split()}] or names
         name = rng.choice(names)
         used.add(name.lower())
-        out.append({"name": name, "gender": sex, "origin": group, "voice": left[sex].pop(rng.randrange(len(left[sex])))})
+        pref = [v for v in SENIOR_VOICES[sex] if v in left[sex]] if band == "senior" else []
+        voice = rng.choice(pref or left[sex])
+        left[sex].remove(voice)
+        face = rng.choice(cell(sex) or [""]) if rng.random() < 0.5 else ""  # about half get an illustrated avatar; the rest show their initial
+        seen.add(face)
+        out.append({"name": name, "gender": sex, "origin": group, "voice": voice, "band": band,
+                    "face": f"/faces/{face}" if face else ""})
     return out
+
+
+def voice_style(base: str, country: str) -> str:
+    """The speaking instruction for the voice model (it accepts free text): persona first, then a light local accent."""
+    return (base + ".")[:200]  # no put-on accent: forced accents sounded fake
 
 
 def persona(rng: random.Random, conf: tuple, country: str) -> dict:
@@ -174,7 +275,7 @@ The interviewer, {iv}, is strict and asks everyone: "{q}"
 Each candidate answers OUT LOUD, in their own persona:
 {cands}
 This is mid-interview: no greetings, no "hi". Write what each one actually says: spoken English with contractions, false starts and the habits listed, NOT a
-polished essay (no lists, no headings, no "Firstly/Secondly"). Length follows their persona (40-140 words). Quality is
+polished essay (no lists, no headings, no "Firstly/Secondly"). Length follows their persona (40-140 words); the three must sound clearly different in rhythm, words and length. Quality is
 uneven and human: the strong one still has a flaw, the weak one still has a good moment; small mistakes are fine.
 Their experience matches their background only; never invent big achievements. Never mention the other candidates.
 {probe}
@@ -314,7 +415,8 @@ def start(b: Start, x_passcode: str | None = Header(None)):
     country = _country(S, j)
     iv, *people = cast(country, avoid=name, rng=rng)
     confs = rng.sample(CONFIDENCE, 3)
-    rivals = [{**p, "key": k, "persona": persona(rng, c, country)} for k, p, c in zip(ROLES, people, confs)]
+    rivals = [{**p, "key": k, "persona": persona(rng, c, country), "voice_style": voice_style(c[2], country)}
+              for k, p, c in zip(ROLES, people, confs)]
     plan = _ask([{"role": "system", "content": SETUP.format(
         year=year, job=_untrusted(f"{j['title']} at {j['company']}\n{j['description']}", 2500),
         level=f"{u['months_experience']:.0f} months of relevant experience, " + ("degree" if u["has_degree"] else "no degree yet"),
@@ -334,7 +436,8 @@ def start(b: Start, x_passcode: str | None = Header(None)):
     S["v2"]["arena"] = {
         "job_id": b.job_id, "title": j["title"], "company": j["company"], "where": where, "year": year,
         "interviewer": {"name": iv["name"], "title": str(plan.get("interviewer_title") or "Hiring manager")[:80],
-                        "style": STRICT, "voice": iv["voice"], "gender": iv["gender"]},
+                        "style": STRICT, "voice": iv["voice"], "gender": iv["gender"], "face": iv["face"],
+                        "voice_style": voice_style(IV_VOICE, country)},
         "candidates": [{"key": "user", "name": name, "you": True, "months": round(u["months_experience"]), "skills": mine}] + rivals,
         "questions": qs, "turn": 0, "rounds": [], "result": None, "status": "answering", "est_minutes": est_minutes(len(qs)),
         # decided in code: which rival the interviewer cuts in on each round (or none), and the rare rival-asks-you moment

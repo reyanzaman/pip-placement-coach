@@ -21,10 +21,10 @@ const FALLBACK: Record<string, { pitch: number; rate: number; voiceIndex: number
 const KIND: Record<string, string> = { behavioural: "Behavioural", technical: "Technical", situational: "Situational", why: "Motivation" };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const first = (n: string) => n.trim().split(/\s+/)[0] ?? n;
-type Person = { key: string; name: string; you?: boolean; voice?: string; gender?: "m" | "f" };
+type Person = { key: string; name: string; you?: boolean; voice?: string; gender?: "m" | "f"; face?: string; voice_style?: string };
 type Phase = "idle" | "starting" | "sending" | "playback" | "review" | "judging";
 
-function Seat({ c, speaking, answered, size = 64, label = true }: { c: { key: string; name: string; you?: boolean }; speaking: boolean; answered?: boolean; size?: number; label?: boolean }) {
+function Seat({ c, speaking, answered, size = 64, label = true }: { c: { key: string; name: string; you?: boolean; face?: string }; speaking: boolean; answered?: boolean; size?: number; label?: boolean }) {
   const reduce = useReducedMotion();
   const color = COLORS[c.key] ?? "#5848e0";
   return (
@@ -37,7 +37,7 @@ function Seat({ c, speaking, answered, size = 64, label = true }: { c: { key: st
         <motion.span animate={{ scale: speaking ? 1.08 : 1, opacity: answered === false ? 0.55 : 1 }} transition={spring}
           style={{ position: "absolute", inset: 0, borderRadius: "50%", display: "grid", placeItems: "center", color: "#fff", fontWeight: 800, fontSize: size * 0.36,
             background: `radial-gradient(circle at 35% 30%, color-mix(in srgb, ${color} 60%, white), ${color})`, boxShadow: speaking ? `0 0 0 4px color-mix(in srgb, ${color} 30%, transparent), var(--shadow-2)` : "var(--shadow-1)" }}>
-          {c.name.trim()[0]?.toUpperCase()}
+          {c.face ? <img src={c.face} alt="" draggable={false} style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }} /> : c.name.trim()[0]?.toUpperCase()}
         </motion.span>
         {answered && <span aria-label="answered" style={{ position: "absolute", right: -2, bottom: -2, width: 20, height: 20, borderRadius: "50%", background: "var(--mint)", color: "#fff", display: "grid", placeItems: "center", border: "2px solid var(--panel)" }}><Icon name="check" size={12} /></span>}
       </div>
@@ -65,7 +65,7 @@ function Result({ a, onAgain, onApply, busy }: { a: Arena; onAgain: () => void; 
           <path d="M4 34 L8 8 L20 20 L28 4 L36 20 L48 8 L52 34 Z" fill="#f5b301" stroke="#b07d00" strokeWidth="2" strokeLinejoin="round" />
           <circle cx="28" cy="4" r="3" fill="#fff3c4" /><circle cx="8" cy="8" r="3" fill="#fff3c4" /><circle cx="48" cy="8" r="3" fill="#fff3c4" />
         </motion.svg>
-        <Seat c={{ key: winner?.key ?? "user", name: winner?.name ?? r.winner, you: winner?.you }} speaking={false} size={84} />
+        <Seat c={{ key: winner?.key ?? "user", name: winner?.name ?? r.winner, you: winner?.you, face: a.candidates.find((c) => c.key === winner?.key)?.face }} speaking={false} size={84} />
         <h2 className="h2">{r.you_won ? "You got the offer." : `${r.winner} got the offer.`}</h2>
         <p className="sub">{r.you_won ? "The panel ranked you first." : `You placed #${r.rank} of ${board.length}.`} {a.title} at {a.company}.</p>
       </motion.section>
@@ -224,10 +224,10 @@ export function ArenaPanel({ jobId }: { jobId: string }) {
     cut.current = () => { stopSpeaking(); fin(); };
     if (!alive.current || !line.trim()) { fin(); return; }
     setSpeaker(p.key);
-    if (soundRef.current) { setMood("speaking"); speak(line, undefined, { voice: p.voice, gender: p.gender, ...FALLBACK[p.key] }).then(fin, fin); }
+    if (soundRef.current) { setMood("speaking"); speak(line, undefined, { voice: p.voice, style: p.voice_style, gender: p.gender, ...FALLBACK[p.key] }).then(fin, fin); }
     else timer = setTimeout(fin, Math.min(6000, 900 + line.length * 22));
   }), [setMood]);
-  const interviewer: Person = useMemo(() => ({ key: "interviewer", name: a?.interviewer.name ?? "Interviewer", voice: a?.interviewer.voice || "Achird", gender: a?.interviewer.gender }), [a?.interviewer]);
+  const interviewer: Person = useMemo(() => ({ key: "interviewer", name: a?.interviewer.name ?? "Interviewer", voice: a?.interviewer.voice || "Achird", gender: a?.interviewer.gender, face: a?.interviewer.face, voice_style: a?.interviewer.voice_style }), [a?.interviewer]);
 
   // Ask the current question aloud whenever a new one appears.
   const asked = useRef("");
@@ -417,7 +417,7 @@ export function ArenaPanel({ jobId }: { jobId: string }) {
           </div>
         </div>
         <div style={{ display: "grid", justifyItems: "center", gap: 8 }}>
-          <Seat c={{ key: "interviewer", name: a.interviewer.name }} speaking={speaker === "interviewer"} size={72} />
+          <Seat c={{ key: "interviewer", name: a.interviewer.name, face: a.interviewer.face }} speaking={speaker === "interviewer"} size={72} />
           <span className="tiny">{a.interviewer.title} · interviewer</span>
           <AnimatePresence mode="wait">
             <motion.blockquote key={question?.text} initial={{ opacity: 0, y: 10, filter: "blur(4px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, y: -10 }} transition={spring}
@@ -454,7 +454,7 @@ export function ArenaPanel({ jobId }: { jobId: string }) {
                 const canAsk = phase === "review" && !ex && asksLeft > 0 && !pendingCh;
                 return (
                   <motion.div key={c.key} initial={{ opacity: 0, x: -16, scale: 0.98 }} animate={{ opacity: 1, x: 0, scale: 1 }} transition={spring} className="ar-rival">
-                    <Seat c={{ key: c.key, name: c.name }} speaking={speaker === c.key} size={36} label={false} />
+                    <Seat c={{ key: c.key, name: c.name, face: c.face }} speaking={speaker === c.key} size={36} label={false} />
                     <div className="stack" style={{ gap: 6, minWidth: 0 }}>
                       <div className="ar-bubble" style={{ borderColor: `color-mix(in srgb, ${COLORS[c.key]} 35%, var(--line))` }}>
                         <b style={{ color: COLORS[c.key], display: "block", fontSize: 12 }}>{c.name}{c.persona?.vibe ? <span className="tiny"> · {c.persona.vibe}</span> : null}</b>{cur!.answers[c.key]}

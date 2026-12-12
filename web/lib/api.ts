@@ -1,6 +1,6 @@
 // Typed client for the Pip v2 API (docs/specs/api-v2.md). Every call carries X-Passcode;
 // a 401 opens the passcode sheet and retries once the user enters it.
-import type { Application, Arena, CheckpointResult, Choice, PipState, Prefs, QuizQuestion, RenderResult, Resume, Stage } from "./types";
+import type { Application, Arena, CheckpointResult, Choice, CvRating, PipState, Prefs, QuizQuestion, RenderResult, Resume, SamplePersona, Stage } from "./types";
 
 const PASS_KEY = "pip-pass";
 const SID_KEY = "pip-sid";
@@ -22,6 +22,11 @@ export const sid = {
   set: (v: string) => sessionStorage.setItem(SID_KEY, v),
   clear: () => sessionStorage.removeItem(SID_KEY),
 };
+/** Start over: forget everything this tab stored (session id, CV draft, anything else) except the passcode. */
+export function clearTabStorage() {
+  const keep = passcode.get();
+  try { sessionStorage.clear(); if (keep) passcode.set(keep); } catch { /* storage blocked: nothing was stored */ }
+}
 
 // The passcode sheet registers itself here; api() awaits it on 401.
 type Asker = (wrong: boolean) => Promise<string>;
@@ -125,14 +130,18 @@ export const api = {
   arenaAsk: (key: string, question: string) => j<PipState>("/api/v2/arena/ask", { json: { id: id(), key, question } }),
   arenaReply: (answer: string) => j<PipState>("/api/v2/arena/reply", { json: { id: id(), answer } }),
 
-  tts: async (text: string, voice = ""): Promise<Blob | null> => {
-    const r = await raw("/api/tts", { json: { id: id(), text, voice } });
+  tts: async (text: string, voice = "", style = ""): Promise<Blob | null> => {
+    const r = await raw("/api/tts", { json: { id: id(), text, voice, style } });
     return r.status === 204 ? null : r.blob();
   },
-  demoCv: async () => {
-    const r = await raw("/demo/aina_demo_cv_two_column.pdf");
-    return new File([await r.blob()], "aina_demo_cv_two_column.pdf", { type: "application/pdf" });
+  /** A random fictional sample student for the country, with a matching name and their two-column CV. */
+  sample: async (country: string) => {
+    const r = await raw(`${q("/api/v2/sample")}&country=${encodeURIComponent(country)}`);
+    const who = JSON.parse(r.headers.get("X-Sample") || "{}") as SamplePersona;
+    const slug = (who.name || "sample").toLowerCase().replace(/[^a-z]+/g, "_");
+    return { who, cv: new File([await r.blob()], `${slug}_demo_cv.pdf`, { type: "application/pdf" }) };
   },
+  rating: async () => (await j<{ rating: CvRating }>(q("/api/v2/resume/rating"))).rating,
 };
 
 export const fileUrl = (name: string) => `/files/${encodeURIComponent(id())}/${encodeURIComponent(name)}`;
@@ -146,3 +155,9 @@ export function asState(x: unknown): PipState | null {
   }
   return null;
 }
+
+/** ATS X-ray: the original upload vs Pip's CV, both parsed the way a hiring system does (computed in code, cached). */
+export const getXray = (job_id = "") => j<import("./types").AtsXray>(`${q("/api/v2/resume/xray")}&job_id=${encodeURIComponent(job_id)}`);
+
+/** "What Pip did": the session's activity log. */
+export const getTrace = () => j<import("./types").Trace>(q("/api/v2/trace"));

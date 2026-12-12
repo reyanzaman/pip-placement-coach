@@ -99,6 +99,11 @@ def rank(have: set[str], jobs: list[dict], role: str = "") -> list[dict]:
     return sorted(out, key=lambda x: x["_key"], reverse=True)
 
 
+def unlocks(have: set[str], new: set[str], jobs: list[dict]) -> list[dict]:
+    """Jobs the student doesn't qualify for yet but would with `new` skills added."""
+    return [j for j in jobs if j["skills"] and not qualified(have, j["skills"]) and qualified(have | new, j["skills"])]
+
+
 def unlock(have: set[str], jobs: list[dict], picks: int = 3) -> dict:
     """Greedy set cover: choose the projects that turn the most not-yet-qualified jobs into qualified ones.
 
@@ -115,7 +120,7 @@ def unlock(have: set[str], jobs: list[dict], picks: int = 3) -> dict:
             new = set(p["skills"]) - skills
             if not new:
                 continue
-            gained = [j for j in scored if not qualified(skills, j["skills"]) and qualified(skills | new, j["skills"])]
+            gained = unlocks(skills, new, scored)
             if gained and (best is None or len(gained) > len(best[1])):
                 best = (p, gained, new)
         if not best:

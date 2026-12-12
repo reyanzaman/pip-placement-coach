@@ -1,6 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, asState, NotReadyError, SessionExpiredError, sid } from "./api";
+import { api, ApiError, asState, clearTabStorage, NotReadyError, SessionExpiredError, sid } from "./api";
 import type { PipState, Stage } from "./types";
 
 export type Mood = "idle" | "thinking" | "listening" | "speaking";
@@ -40,6 +40,8 @@ interface Ctx {
   /** Ask Pip's chat to do something (set by the chat panel). */
   ask: (text: string, opts?: { open?: boolean; voice?: boolean }) => void;
   setAsk: (fn: (text: string, opts?: { open?: boolean; voice?: boolean }) => void) => void;
+  /** Start over: a brand-new session, an empty store and tab storage (passcode kept), back to the brief. */
+  startOver: () => Promise<boolean>;
 }
 
 /** quiet: don't animate Pip. onError: show the message inline instead of the toast (the caller keeps the user's input). */
@@ -52,7 +54,14 @@ export const usePip = () => {
   return c;
 };
 
+/** The key remounts the whole app on Start over, so no screen, chat or in-flight request keeps the old session's data. */
 export function PipProvider({ children }: { children: ReactNode }) {
+  const [gen, setGen] = useState(0);
+  const restart = useCallback(() => setGen((g) => g + 1), []);
+  return <Inner key={gen} restart={restart}>{children}</Inner>;
+}
+
+function Inner({ children, restart }: { children: ReactNode; restart: () => void }) {
   const [id, setId] = useState("");
   const [state, setState] = useState<PipState | null>(null);
   const [error, setErr] = useState("");
@@ -127,12 +136,26 @@ export function PipProvider({ children }: { children: ReactNode }) {
     void act(() => api.stage(s), { quiet: true });
   }, [act]);
 
+  const startOver = useCallback(async () => {
+    try {
+      const fresh = await api.newSession();  // the passcode is checked here, before anything is cleared
+      clearTabStorage();
+      sid.set(fresh);
+      restart();
+      return true;
+    } catch (e) {
+      setErr(friendly(e));
+      return false;
+    }
+  }, [restart]);
+
   const value = useMemo<Ctx>(() => ({
     sid: id, state, error, setError, retry, mood: live && mood === "idle" ? "thinking" : mood, setMood, act, refresh, go, setState,
     notReady, pending: pending > 0,
     ask: (t, o) => askRef.current(t, o),
     setAsk: (fn) => { askRef.current = fn; },
-  }), [id, state, error, setError, retry, mood, live, act, refresh, go, notReady, pending]);
+    startOver,
+  }), [id, state, error, setError, retry, mood, live, act, refresh, go, notReady, pending, startOver]);
 
   return <C.Provider value={value}>{children}</C.Provider>;
 }

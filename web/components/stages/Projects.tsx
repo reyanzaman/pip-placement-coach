@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import { api, asState } from "@/lib/api";
 import { stagger } from "@/lib/motion";
 import { usePip } from "@/lib/store";
-import type { Project } from "@/lib/types";
+import type { Project, UnlockProject } from "@/lib/types";
 import { BuildBlocks, PublishTick } from "../graphics/PublishTick";
+import { UnlockMeter } from "../graphics/UnlockMeter";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
 import { useCycle, Working } from "../ui/Controls";
@@ -81,7 +82,7 @@ function DoneSheet({ p, open, onClose }: { p: Project; open: boolean; onClose: (
   );
 }
 
-function ProjectCard({ p, i }: { p: Project; i: number }) {
+function ProjectCard({ p, i }: { p: UnlockProject; i: number }) {
   const { state, act } = usePip();
   const [sheet, setSheet] = useState<"pub" | "done" | null>(null);
   const [rewriting, setRewriting] = useState(false);
@@ -105,6 +106,7 @@ function ProjectCard({ p, i }: { p: Project; i: number }) {
       <h3 className="h3">{p.title}</h3>
       {p.kind === "showcase" && <p className="small"><span className="pill brand">Stretch project</span> You have no gaps for these jobs, so this one shows your skills at a level most CVs don&apos;t.</p>}
       <div className="chips" style={{ gap: 4 }}>{p.skills.map((s) => <span key={s} className={`pill ${p.gap_skills?.includes(s) ? "miss" : "neutral"}`}>{s}</span>)}</div>
+      {p.unlock && <UnlockMeter u={p.unlock} done={published} />}
       {p.brief && <p className="sub" style={{ fontSize: "var(--t-15)" }}>{p.brief}</p>}
       {p.steps.length > 0 && (
         <ol className="stack" style={{ gap: 8, margin: 0, paddingLeft: 20 }}>
@@ -148,7 +150,7 @@ export function Projects() {
   return (
     <div className="stack-lg">
       <StageHead eyebrow="Step 5 · Projects" title="Prove it with a project"
-        lead="One small, real project covers your biggest gaps. Publish it to GitHub and Pip counts those skills as proven." art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><PublishTick size={130} /></div>} />
+        lead="One small, real project covers your biggest gaps. Pip counts, in code, how many of the listings it found each project opens up. Publish it to GitHub and Pip counts those skills as proven." art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><PublishTick size={130} /></div>} />
       {state.projects.length ? (
         <div className="grid-2">{state.projects.map((p, i) => <ProjectCard key={p.id} p={p} i={i} />)}</div>
       ) : (

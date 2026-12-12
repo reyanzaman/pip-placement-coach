@@ -10,7 +10,7 @@ import pytesseract
 from PIL import Image, ImageOps
 
 from . import llm
-from .skills import canon, nice, scan, scan_with_evidence
+from .skills import _PATTERNS, canon, nice, scan, scan_with_evidence
 
 pytesseract.pytesseract.tesseract_cmd = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -236,3 +236,141 @@ def xray(path: Path, job_skills: set[str] | None = None) -> dict:
         kw = {"matched": sorted(hit), "missing": sorted(job_skills - hit), "pct": round(100 * len(hit) / len(job_skills))}
     return {"file": path.name, "ats_score": max(score, 0), "issues": issues, "keywords": kw,
             "ats_sees": re.sub(r"\n{2,}", "\n", text.strip())[:700] or "(nothing)"}
+
+
+# ---------------------------------------------------------------- ATS X-ray, line by line (the before/after panel)
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+PHONE_RE = re.compile(r"(\+?6?0)[\s-]?1\d[\s-]?\d{3,4}[\s-]?\d{4}|\+?\d[\d\s-]{8,}\d")
+JUNK_RE = re.compile(r"[-�\x00-\x08]+")  # icon-font glyphs and characters the PDF can't map to text
+HEAD_RE = {name: re.compile(rf"({pat})\s*:?", re.I) for name, pat in SECTIONS.items()}
+MAX_LINES = 160
+
+
+def _rows(page) -> list[tuple[str, list[tuple[int, int]]]]:
+    """Read straight across the page, top to bottom, as many ATS parsers do: lines that sit side by side join into
+    one row. Returns (row text, [(start, end) of each piece]) so the seams between columns can be shown."""
+    ls = [(l["bbox"], "".join(s["text"] for s in l["spans"]).strip()) for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])]
+    rows: list[dict] = []
+    for bb, t in sorted((x for x in ls if x[1]), key=lambda x: (x[0][1] + x[0][3]) / 2):
+        r = rows[-1] if rows else None
+        if r and min(r["y1"], bb[3]) - max(r["y0"], bb[1]) > 0.5 * min(r["y1"] - r["y0"], bb[3] - bb[1]):
+            r.update(y0=min(r["y0"], bb[1]), y1=max(r["y1"], bb[3]))
+            r["parts"].append((bb[0], t))
+        else:
+            rows.append({"y0": bb[1], "y1": bb[3], "parts": [(bb[0], t)]})
+    out = []
+    for r in rows:
+        text, pieces = "", []
+        for _, t in sorted(r["parts"]):
+            text += " " if text else ""
+            pieces.append((len(text), len(text) + len(t)))
+            text += t
+        out.append((text, pieces))
+    return out
+
+
+def _spans(t: str, pieces: list[tuple[int, int]], job_skills: set[str] | None) -> tuple[list, str | None]:
+    """Highlights for one line: [start, end, kind]. Returns (spans, the section this line heads, if any)."""
+    head = next((n for n, rx in HEAD_RE.items() if rx.fullmatch(t.strip())), None)
+    if head:
+        return [[0, len(t), "head"]], head
+    sp = [[m.start(), m.end(), "junk"] for m in JUNK_RE.finditer(t)]
+    if len(pieces) > 1:  # a heading glued to text from the other column: the ATS no longer sees it as a heading
+        sp += [[a, b, "lost"] for a, b in pieces if any(rx.fullmatch(t[a:b].strip()) for rx in HEAD_RE.values())]
+    sp += [[m.start(), m.end(), "contact"] for rx in (EMAIL_RE, PHONE_RE) for m in rx.finditer(t)]
+    sp += [[m.start(), m.end(), "kw"] for p, c in _PATTERNS if not job_skills or c in job_skills for m in p.finditer(t)]
+    out, end = [], -1
+    for s in sorted(sp, key=lambda s: (s[0], -s[1])):  # first come wins; no overlaps
+        if s[0] >= end:
+            out.append(s)
+            end = s[1]
+    return out, None
+
+
+def xray_detail(path: Path, job_skills: set[str] | None = None) -> dict:
+    """The ATS X-ray in full: every line as the parser reads it, with problem spots, the sections and contact
+    details it found, and the reason for each point lost. Same rules as xray(), plus the column-merging check."""
+    ext, kind, note, ocr = path.suffix.lower(), "pdf", "", ""
+    raw: list[tuple[str, list]] = []
+    columns, images, tables, pages, junk = False, 0, 0, 1, 0
+    if ext in IMAGE_EXT:
+        kind = "image"
+    elif ext == ".docx":
+        kind, d = "docx", docx.Document(path)
+        raw = [(p.text.strip(), [(0, len(p.text.strip()))]) for p in d.paragraphs if p.text.strip()]
+        tables, images = len(d.tables), len(d.inline_shapes)
+        note = ("A Word file has no fixed layout, so Pip read its paragraphs in order, as an ATS would. Columns, text boxes "
+                "and headers can't be measured in a Word file, and text inside tables was skipped, as many ATS do.")
+    else:
+        with pymupdf.open(path) as doc:
+            pages = doc.page_count
+            images = sum(len(p.get_images()) for p in doc)
+            tables = sum(len(p.find_tables(use_layout=False).tables) for p in doc)
+            for p in doc:
+                if _side_by_side(p.get_text("blocks")):
+                    columns = True
+                    raw += _rows(p)
+                else:
+                    raw += [(l.strip(), [(0, len(l.strip()))]) for l in p.get_text().splitlines() if l.strip()]
+        if len("".join(t for t, _ in raw)) < 60:
+            kind = "scanned"
+    if kind in ("image", "scanned"):
+        raw = []
+        try:
+            ocr = read_text(path)[0].strip()[:1500]
+        except Exception:  # noqa: BLE001  no Tesseract here: the ATS view (empty) is still right
+            ocr = ""
+        note = ("Most ATS don't run text recognition (OCR) on pictures, so to them this CV is blank. Pip did run OCR to "
+                "build your profile; what it recovered is shown for reference, and OCR can misread words.")
+    lines, sections, contact = [], {n: None for n in SECTIONS}, {"email": None, "phone": None}
+    for t, pieces in raw[:MAX_LINES]:
+        t = t[:240]
+        sp, head = _spans(t, [p for p in pieces if p[0] < 240], job_skills)
+        i = len(lines)
+        if head and sections[head] is None:
+            sections[head] = i
+        for k, rx in (("email", EMAIL_RE), ("phone", PHONE_RE)):
+            if contact[k] is None and rx.search(t):
+                contact[k] = i
+        junk += sum(s[2] == "junk" for s in sp)
+        lines.append({"t": t, "spans": sp, "seams": [a for a, _ in pieces[1:]], "mixed": len(pieces) > 1})
+    text = "\n".join(t for t, _ in raw)
+    merged = sum(l["mixed"] for l in lines)
+    lost = []
+
+    def lose(points: int, what: str, why: str) -> None:
+        lost.append({"points": points, "what": what, "why": why})
+
+    if kind in ("image", "scanned"):
+        lose(95, "No readable text", "It's a picture of a CV. An ATS reads text, not pictures, so it found nothing at all."
+             if kind == "image" else "The PDF holds a scan, not text. An ATS sees an empty page.")
+    else:
+        glued = {n for l in lines for a, b, k in l["spans"] if k == "lost" for n, rx in HEAD_RE.items() if rx.fullmatch(l["t"][a:b].strip())}
+        for n, at in sections.items():
+            if at is None:
+                lose(8, f"No '{n}' section found",
+                     f"The '{n}' heading was read on the same line as text from the other column, so the system can't tell where that section starts."
+                     if n in glued else f"No line says '{n}' on its own, so the system can't file what's under it.")
+        if contact["email"] is None:
+            lose(10, "No email found", "There's no email address in the text it read, so a recruiter can't contact you from the system.")
+        if contact["phone"] is None:
+            lose(5, "No phone found", "There's no phone number in the text it read.")
+        if columns:
+            lose(15, "Two columns", f"The text was read straight across both columns and mixed up: {merged} line{'s' if merged != 1 else ''} "
+                 "joined words from the left and right sides of the page.")
+        if tables:
+            lose(10, "Tables", f"{tables} table{'s' if tables > 1 else ''}: many ATS skip text inside tables, or read the cells out of order.")
+        if images:
+            lose(5, "Images or icons", f"{images} picture{'s' if images > 1 else ''} or icon{'s' if images > 1 else ''}: an ATS ignores them, and anything written in them is lost.")
+        if junk:
+            lose(5, "Unreadable symbols", f"{junk} spot{'s' if junk > 1 else ''} came out as junk characters (icon fonts or special symbols).")
+    kw = None
+    if job_skills:
+        hit = scan(text) & job_skills
+        kw = {"matched": sorted(hit), "missing": sorted(job_skills - hit), "pct": round(100 * len(hit) / len(job_skills)),
+              "names": {s: nice(s) for s in job_skills}}
+    return {"file": path.name, "kind": kind, "score": max(100 - sum(x["points"] for x in lost), 0), "lost": lost,
+            "lines": lines, "more_lines": max(0, len(raw) - MAX_LINES), "order": "across" if columns else "stream",
+            "sections": [{"name": n, "line": at} for n, at in sections.items()], "contact": contact,
+            "layout": {"columns": columns, "merged": merged, "tables": tables, "images": images, "pages": pages},
+            "keywords": kw, "note": note, "ocr": ocr}

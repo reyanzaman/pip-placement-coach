@@ -226,6 +226,7 @@ class Speak(BaseModel):
     id: str
     text: str
     voice: str = ""
+    style: str = ""  # how to say it, e.g. "hesitant, soft" for a shy candidate (OpenAI voices only)
 
 
 @app.post("/api/tts")
@@ -235,7 +236,7 @@ def tts(s: Speak, x_passcode: str | None = Header(None)):
     if not text:
         raise HTTPException(400, "Nothing to say")
     try:
-        return Response(llm.tts(text, s.id, s.voice), media_type="audio/wav")
+        return Response(llm.tts(text, s.id, s.voice, s.style.strip()[:200]), media_type="audio/wav")
     except Exception as e:  # 204, not an error: the page quietly uses the device's own voice instead
         return Response(status_code=204, headers={"X-Voice-Fallback": type(e).__name__})
 
@@ -244,7 +245,7 @@ def tts(s: Speak, x_passcode: str | None = Header(None)):
 def info():
     """Which model and voice are live: shown in the page footer for the competition's tool disclosure."""
     return {"provider": llm.PROVIDER, "model": llm.MODEL, "voice": llm.TTS_PROVIDER, "voice_ready": llm.voice_ready(),
-            "voices": llm.VOICES if llm.TTS_PROVIDER == "gemini" else {}, "default_voice": llm.TTS_VOICE}
+            "voices": llm.VOICES if llm.TTS_PROVIDER in ("gemini", "openai") else {}, "default_voice": llm.TTS_VOICE if llm.TTS_PROVIDER == "gemini" else "Sulafat"}
 
 
 from . import v2  # noqa: E402  (after _session/_save_upload, which v2 imports lazily)

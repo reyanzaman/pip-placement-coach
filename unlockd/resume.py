@@ -2,6 +2,7 @@
 both the live preview and the PDF (PyMuPDF Story), and a DOCX twin. All four designs are ATS-safe: one column,
 standard headings, real text, no layout tables or images."""
 import copy
+import hashlib
 import html
 import io
 import json
@@ -22,7 +23,7 @@ from pydantic import BaseModel
 from . import agent
 from . import cv as cvmod
 from . import jobs as jobsdb
-from .skills import canon, nice
+from .skills import canon, nice, scan
 from .v2 import background, rescore, _lock, session, state, step
 
 router = APIRouter()
@@ -155,6 +156,13 @@ def _network(url: str) -> str:
     return {"github.com": "GitHub", "linkedin.com": "LinkedIn", "gitlab.com": "GitLab"}.get(host, "Website")
 
 
+def _said(line: str, cv: dict) -> bool:
+    """A typed experience line that only repeats a role or project already on the CV (don't list it twice)."""
+    t = line.lower()
+    names = [x.get(k, "") for x in cv.get("experience", []) if not x.get("typed") for k in ("org", "title")] + [x.get("name", "") for x in cv.get("projects", [])]
+    return any(len(n) > 4 and n.lower() in t for n in names)
+
+
 def from_cv(S: dict) -> dict:
     p, v = S["profile"], S["v2"]
     cv = p.get("cv") or {}
@@ -167,7 +175,8 @@ def from_cv(S: dict) -> dict:
                    "phone": cv.get("phone", ""), "url": next((l for l in links if _network(l) == "Website"), ""), "summary": "",
                    "location": {"city": city}, "profiles": [{"network": _network(l), "url": l} for l in links if _network(l) != "Website"]},
         "work": [{"name": e.get("org", ""), "position": e.get("title", ""), "startDate": _dates(e.get("dates", ""))[0],
-                  "endDate": _dates(e.get("dates", ""))[1], "highlights": e.get("bullets", [])} for e in cv.get("experience", [])],
+                  "endDate": _dates(e.get("dates", ""))[1], "highlights": e.get("bullets", [])} for e in cv.get("experience", [])
+                 if not (e.get("typed") and _said(e.get("title", ""), cv))],
         "education": [{"institution": e.get("school", ""), "studyType": e.get("degree", ""), "startDate": _dates(e.get("dates", ""))[0],
                        "endDate": _dates(e.get("dates", ""))[1], "courses": [e["details"]] if e.get("details") else []}
                       for e in cv.get("education", [])],
@@ -598,6 +607,159 @@ def run_tailor(S: dict, job_id: str) -> None:
     e.update(state="done", summary=f"Tailored for {job['company']}" + (f"; removed {len(removed)} unproven line(s)" if removed else ""))
 
 
+# ---------------------------------------------------------------- CV rating against real, cited benchmarks
+# Every figure below is published and linked in the UI. "peer" = a distribution of real resumes, so "ahead of most"
+# can be said honestly; the rest are benchmarks (no peer data), shown as met / not met. No invented percentiles.
+SRC = {
+    "cc": ("Cultivated Culture, 125,484 resume scans (2025, vendor)", "https://cultivatedculture.com/stats/", "industry data"),
+    "tw": ("TalentWorks, 6,305 applications (vendor), via Cultivated Culture", "https://cultivatedculture.com/stats/", "industry data"),
+    "rg_li": ("ResumeGo LinkedIn study (via Cultivated Culture)", "https://cultivatedculture.com/stats/", "survey"),
+    "rg_pg": ("ResumeGo 2018, 482 recruiters (simulated)", "https://www.resumego.net/research/one-or-two-page-resumes/", "survey"),
+    "cb": ("CareerBuilder / Harris Poll 2018, 1,100+ employers", "https://azbigmedia.com/business/workforce/employers-share-most-outrageous-resume-mistakes", "survey"),
+    "js": ("Jobscan 2025: 97.8% of Fortune 500 use an ATS", "https://www.jobscan.co/blog/fortune-500-use-applicant-tracking-systems/", "industry data"),
+    "ld": ("Ladders eye-tracking study 2018 (vendor)", "https://www.hrdive.com/news/eye-tracking-study-shows-recruiters-look-at-resumes-for-74-seconds/541582/", "industry data"),
+    "nace": ("NACE Job Outlook 2025, 237 employers", "https://naceweb.org/talent-acquisition/candidate-selection/what-employers-seek-on-a-resume", "survey"),
+    "mohe": ("MOHE Graduate Tracer Study 2024", "https://mohe.gov.my/en/download/statistics/2024-4/1708-bab-7-tracer-study-2024-pdf/file", "official"),
+    "tc": ("TalentCorp 2025 survey, via Bernama", "https://bernama.com/en/news.php?id=2636806", "survey"),
+}
+NACE = {"Problem solving": (88.3, r"\b(solv\w*|fix\w*|debug\w*|troubleshoot\w*|improv\w*|reduc\w*|optimi[sz]\w*|automat\w*|resolv\w*)"),
+        "Teamwork": (81.0, r"\b(team\w*|collaborat\w*|together|group|partner\w*|cross-functional|with \d+)"),
+        "Written communication": (77.1, r"\b(wr[io]te|writ\w*|report\w*|document\w*|present\w*|blog\w*|article\w*|publish\w*|communicat\w*|taught)"),
+        "Initiative": (73.7, r"\b(initiat\w*|founded|co-founded|started|launched|led|organi[sz]ed|volunteer\w*|proposed|self-taught)")}
+MISSPELT = {"recieve": "receive", "seperate": "separate", "acheive": "achieve", "managment": "management", "enviroment": "environment",
+            "developement": "development", "sucessful": "successful", "succesful": "successful", "experiance": "experience",
+            "knowlege": "knowledge", "occured": "occurred", "untill": "until", "commited": "committed", "begining": "beginning",
+            "definately": "definitely", "adress": "address", "comunication": "communication", "proffesional": "professional",
+            "reccomend": "recommend", "teh": "the", "wich": "which", "becuase": "because", "accomodate": "accommodate",
+            "responsibilites": "responsibilities", "programing": "programming", "databse": "database"}
+
+
+def _bullets(r: dict) -> list[str]:
+    out = [h for w in r["work"] for h in w["highlights"]] + [w["summary"] for w in r["work"] if w.get("summary")]
+    out += [h for x in r["projects"] for h in x["highlights"]] + [x["description"] for x in r["projects"] if x.get("description")]
+    return [b.strip() for b in out if b and b.strip()]
+
+
+def _has_metric(b: str) -> bool:
+    b = re.sub(r"\b(19|20)\d{2}\b", "", b)  # a year is not a result
+    return bool(re.search(r"\d|%|\bRM\b|\$|\bUSD\b|\bSGD\b", b))
+
+
+def typos(text: str) -> list[str]:
+    """Cheap, high-precision flags only: repeated words, a lowercase 'i', space before punctuation, common misspellings."""
+    out = [f"“{m.group(0)}” repeats a word" for m in re.finditer(r"\b(\w{2,})\s+\1\b", text, re.I) if not m.group(1).isdigit()]
+    out += ["“i” should be “I”" for _ in re.finditer(r"(?<![\w'./-])i(?![\w'.@/-])", text)][:1]
+    out += [f"space before “{m.group(1)}”" for m in re.finditer(r"\w\s+([,.;:!?])(?=\s|$)", text)][:2]
+    out += [f"“{w}” → “{MISSPELT[w.lower()]}”" for w in re.findall(r"[A-Za-z]+", text) if w.lower() in MISSPELT]
+    return list(dict.fromkeys(out))[:6]
+
+
+def measure(r: dict, ats_text: str, pages: int, ats: int, job_skills: set[str], country: str = "") -> dict:
+    """The rating itself: pure code over the CV, so it is testable and costs no AI call."""
+    body = json.dumps({k: v for k, v in r.items() if k != "meta"}, ensure_ascii=False)
+    walk = lambda x: [x] if isinstance(x, str) else [s for y in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else []) for s in walk(y)]  # noqa: E731
+    plain = " \n".join(t for t in walk({k: v for k, v in r.items() if k != "meta"}) if not re.match(r"https?://|\S+@\S+$", t))
+    words = len(ats_text.split())
+    bl = _bullets(r)
+    nm = sum(map(_has_metric, bl))
+    no_metric = [b for b in bl if not _has_metric(b)]
+    li, gh = "linkedin.com" in body.lower(), "github.com" in body.lower()
+    pf = bool(r["basics"].get("url")) and not re.search(r"linkedin|github", r["basics"]["url"], re.I)
+    flags = typos(plain)
+    nace = {k: bool(re.search(rx, plain, re.I)) for k, (_, rx) in NACE.items()}
+    summ = len(r["basics"].get("summary", "").split())
+    M = []
+
+    def add(key, label, value, verdict, src, note, fix="", you=None, mark=None, mark_label="", band=None, peer=False):
+        n, url, kind = SRC[src]
+        M.append({"key": key, "label": label, "value": value, "verdict": verdict, "peer": peer, "note": note, "fix": fix,
+                  "you": None if you is None else round(max(0.0, min(1.0, you)), 3), "mark": mark, "mark_label": mark_label,
+                  "band": band, "source": {"name": n, "url": url, "kind": kind}})
+
+    v = "ahead" if nm >= 5 else "behind" if nm == 0 else "typical"
+    add("metrics", "Bullets with a number", f"{nm} of {len(bl)}", v, "cc",
+        "26% of resumes have 5+ quantified bullets; 36% have none.",
+        "" if v == "ahead" else f"Add a number to {5 - nm} more bullet{'s' if 5 - nm > 1 else ''} (users, %, hours saved, size)"
+        + (f", e.g. “{no_metric[0][:60]}”" if no_metric else "") + ".", you=min(nm, 8) / 8, mark=5 / 8, mark_label="5+ (top 26%)", peer=True)
+    v = "ahead" if 475 <= words <= 600 else "typical"
+    add("words", "Length", f"{words} words", v, "tw",
+        "Resumes of 475-600 words got about 2x the interviews; 77% of resumes fall outside that range (Cultivated Culture).",
+        "" if v == "ahead" else (f"Add about {475 - words} words of real detail (results, tools, scope)." if words < 475
+                                 else f"Cut about {words - 600} words: drop weak bullets and repeats."),
+        you=words / 1000, band=[0.475, 0.6], mark_label="475-600 words", peer=True)
+    add("linkedin", "LinkedIn link", "Yes" if li else "No", "ahead" if li else "typical", "rg_li",
+        "48% of resumes include a LinkedIn link (Cultivated Culture). ResumeGo saw 13.5% callbacks with one vs 7.9% without.",
+        "" if li else "Add your LinkedIn profile URL under Basics (Website) or profiles.", you=1.0 if li else 0.0, mark=0.48,
+        mark_label="48% include one", peer=True)
+    add("pages", "Pages", f"{pages} page{'s' if pages != 1 else ''}", "met" if pages == 2 else "info" if pages == 1 else "below", "rg_pg",
+        "No peer data. In a simulated study recruiters preferred two-page entry-level resumes 1.4x; one full page is fine for a student.",
+        "Trim to two pages at most." if pages > 2 else "", you=min(pages, 3) / 3, mark=2 / 3, mark_label="2 pages preferred")
+    add("ats", "Hiring-software read", f"{ats}/100", "met" if ats >= 85 else "below", "js",
+        "No peer data. Pip parses your PDF the way an ATS does; 85 is Pip's own pass mark.",
+        "" if ats >= 85 else "Fix the ATS notes under the preview (headings, contact details).", you=ats / 100, mark=0.85, mark_label="Pip pass mark 85")
+    if job_skills:
+        hit = scan(ats_text) & job_skills
+        pct = round(100 * len(hit) / len(job_skills))
+        miss = sorted(job_skills - hit)
+        add("keywords", "Keywords from your jobs", f"{pct}% ({len(hit)} of {len(job_skills)})", "met" if pct >= 70 else "below", "js",
+            "No peer data. Coverage of the skills your selected live listings ask for; 70% is Pip's own target.",
+            "" if pct >= 70 else f"If you really have them, mention {', '.join(nice(m) for m in miss[:4])} in a bullet.", you=pct / 100, mark=0.7,
+            mark_label="Pip target 70%")
+    shown = [k for k, ok in nace.items() if ok]
+    add("nace", "What employers look for", f"{len(shown)} of 4 shown", "met" if len(shown) >= 3 else "below", "nace",
+        "Employers seek on resumes: problem solving 88.3%, teamwork 81.0%, written communication 77.1%, initiative 73.7%.",
+        "" if len(shown) >= 3 else "Show " + " and ".join(k.lower() for k in NACE if k not in shown)[:120] + " with a real example.",
+        you=len(shown) / 4, mark=0.75, mark_label="3 of 4")
+    add("typos", "Typo flags", "None found" if not flags else f"{len(flags)} found", "met" if not flags else "below", "cb",
+        "77% of hiring managers call typos an instant deal breaker. Pip checks only common slips, not full spelling.",
+        "" if not flags else "Fix: " + "; ".join(flags[:3]) + ".")
+    add("scan", "First-glance summary", f"{summ} words", "met" if 0 < summ <= 50 else "below", "ld",
+        "Recruiters' first look lasted about 7.4 seconds: a short summary up top gets read.",
+        "" if 0 < summ <= 50 else ("Add a 1-2 line summary: who you are and what you're after." if not summ else f"Cut the summary to 50 words (now {summ})."),
+        you=min(summ, 100) / 100, band=[0.01, 0.5], mark_label="1-50 words")
+    peer = [m for m in M if m["peer"]]
+    a, b = sum(m["verdict"] == "ahead" for m in peer), sum(m["verdict"] == "behind" for m in peer)
+    bench = [m for m in M if not m["peer"] and m["verdict"] != "info"]
+    met = sum(m["verdict"] == "met" for m in bench)
+    label = "Ahead of most" if a * 2 > len(peer) else "Behind most" if b * 2 > len(peer) else "Typical"
+    ctx = [{"text": "97.8% of Fortune 500 companies use an applicant tracking system, so the parse check matters.", "source": "js"}]
+    if country.lower() in ("", "malaysia", "my"):
+        ctx += [{"text": "Malaysia: 92.5% of 2024 graduates were employed (87.2% from private universities).", "source": "mohe"},
+                {"text": "72% of Malaysian employers say graduates are unprepared: proof beats claims.", "source": "tc"}]
+    for c in ctx:
+        n, url, kind = SRC[c.pop("source")]
+        c["source"] = {"name": n, "url": url, "kind": kind}
+    order = ["metrics", "typos", "keywords", "linkedin", "words", "ats", "nace", "scan", "pages"]
+    fixes = [m["fix"] for m in sorted(M, key=lambda m: order.index(m["key"])) if m["fix"]][:4]
+    return {"overall": {"label": label, "ahead": a, "behind": b, "of": len(peer), "met": met, "benchmarks": len(bench),
+                        "text": f"ahead of most on {a} of {len(peer)} peer measures; meets {met} of {len(bench)} benchmarks"},
+            "measures": M, "context": ctx, "fixes": fixes, "github": gh, "portfolio": pf}
+
+
+def rating(S: dict) -> dict:
+    """measure() on the CV as it renders now; cached by its content, so polling and re-opening cost nothing."""
+    v, r = S["v2"], get_resume(S)
+    keep = {k: x for k, x in r.items() if k != "meta"}
+    m = r["meta"]
+    key = hashlib.sha1(json.dumps([keep, [m.get(k) for k in ("template", "font", "size", "spacing", "sections")], v.get("selected")],
+                                  sort_keys=True, default=str).encode()).hexdigest()
+    hit = v.get("rating_cache")
+    if hit and hit[0] == key:
+        return hit[1]
+    d = agent.OUT / S["id"]
+    d.mkdir(parents=True, exist_ok=True)
+    skills = set().union(*[(jobsdb.get(i) or {}).get("skills") or set() for i in v.get("selected", [])]) if v.get("selected") else set()
+    with agent._files_lock:  # PyMuPDF is not thread-safe
+        f = render(r, d / "_rating")
+        x = cvmod.xray(d / f["pdf"])
+        with pymupdf.open(d / f["pdf"]) as doc:
+            text, pages = "\n".join(pg.get_text() for pg in doc), doc.page_count
+    loc = (v.get("prefs") or {}).get("location") or {}
+    out = measure(r, text, pages, x["ats_score"], skills, loc.get("country", "") if isinstance(loc, dict) else "")
+    v["rating_cache"] = (key, out)
+    return out
+
+
 # ---------------------------------------------------------------- routes
 class ResumeIn(BaseModel):
     id: str
@@ -668,3 +830,64 @@ def resume_json(id: str, x_passcode: str | None = Header(None)):
     r["$schema"] = "https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json"
     return Response(json.dumps(r, ensure_ascii=False, indent=2), media_type="application/json",
                     headers={"Content-Disposition": 'attachment; filename="resume.json"'})
+
+
+@router.get("/api/v2/resume/rating")
+def resume_rating(id: str, x_passcode: str | None = Header(None)):
+    return {"rating": rating(session(id, x_passcode))}
+
+
+# ---------------------------------------------------------------- ATS X-ray: the original upload vs Pip's CV, parsed alike
+_XRAY: dict[str, dict] = {}  # content hash -> xray_detail; shared by sessions (the sample CV is the same file for everyone)
+
+
+def _xray_cached(key: str, make) -> dict:
+    if key not in _XRAY:
+        if len(_XRAY) >= 64:  # ponytail: drop the oldest entry; an LRU only matters with many concurrent students
+            _XRAY.pop(next(iter(_XRAY)))
+        _XRAY[key] = make()
+    return _XRAY[key]
+
+
+def xray_compare(S: dict, job_id: str = "") -> dict:
+    """Both sides computed in code (no AI): the student's original file and the PDF Pip makes now, each parsed by
+    cv.xray_detail with the same job's keywords. Cached per content hash, so re-opening the panel costs nothing."""
+    v, r = S["v2"], get_resume(S)
+    jid = job_id or r["meta"].get("job_id") or next(iter(v.get("selected") or []), "")
+    job = jobsdb.get(jid) if jid else None
+    skills = set(job["skills"]) if job else set()
+    sk = ",".join(sorted(skills))
+    o = S.get("original_xray") or {}
+    path = Path(o["path"]) if o.get("path") else None
+    before, reason = None, ""
+    if path and path.is_file():
+        key = "o:" + hashlib.sha1(path.read_bytes() + sk.encode()).hexdigest()
+        with agent._files_lock:  # PyMuPDF is not thread-safe
+            before = _xray_cached(key, lambda: cvmod.xray_detail(path, skills))
+    elif path:
+        reason = "Your original file is no longer on the server (uploads are cleared when Pip restarts), so only Pip's CV is shown."
+    elif any(e.get("typed") for e in (S["profile"].get("cv") or {}).get("experience", [])):
+        reason = "You typed your experience instead of uploading a CV, so there's no original file to read. Here's how a hiring system reads the CV Pip built from your answers."
+    else:
+        reason = "You didn't upload a CV, so there's no original file to read. Here's how a hiring system reads the CV Pip built for you."
+    keep = {k: x for k, x in r.items() if k != "meta"}
+    m = r["meta"]
+    key = "p:" + hashlib.sha1(json.dumps([keep, [m.get(k) for k in ("template", "font", "size", "spacing", "sections")], sk],
+                                         sort_keys=True, default=str).encode()).hexdigest()
+
+    def pip_side() -> dict:
+        d = agent.OUT / S["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        f = render(r, d / "_xray")
+        return {**cvmod.xray_detail(d / f["pdf"], skills), "file": f"Pip's CV ({m['template'].title()} design)"}
+
+    with agent._files_lock:
+        after = _xray_cached(key, pip_side)
+    return {"job": {"id": job["id"], "title": job["title"], "company": job["company"]} if job else None,
+            "before": before, "before_reason": reason, "after": after,
+            "delta": after["score"] - before["score"] if before else None}
+
+
+@router.get("/api/v2/resume/xray")
+def resume_xray(id: str, job_id: str = "", x_passcode: str | None = Header(None)):
+    return xray_compare(session(id, x_passcode), job_id[:1024])  # live listing ids run to ~700 chars

@@ -1,0 +1,168 @@
+{
+ "malay": {
+  "f": {
+   "young": [
+    "malay-f-young-1.webp",
+    "malay-f-young-2.webp"
+   ],
+   "senior": [
+    "malay-f-senior-1.webp",
+    "malay-f-senior-2.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "malay-m-young-1.webp",
+    "malay-m-young-2.webp"
+   ],
+   "senior": [
+    "malay-m-senior-1.webp",
+    "malay-m-senior-2.webp"
+   ]
+  }
+ },
+ "chinese": {
+  "f": {
+   "young": [
+    "chinese-f-young-1.webp",
+    "chinese-f-young-2.webp"
+   ],
+   "senior": [
+    "chinese-f-senior-1.webp",
+    "chinese-f-senior-2.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "chinese-m-young-1.webp",
+    "chinese-m-young-2.webp"
+   ],
+   "senior": [
+    "chinese-m-senior-1.webp",
+    "chinese-m-senior-2.webp"
+   ]
+  }
+ },
+ "indian": {
+  "f": {
+   "young": [
+    "indian-f-young-1.webp",
+    "indian-f-young-2.webp"
+   ],
+   "senior": [
+    "indian-f-senior-1.webp",
+    "indian-f-senior-2.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "indian-m-young-1.webp",
+    "indian-m-young-2.webp"
+   ],
+   "senior": [
+    "indian-m-senior-1.webp",
+    "indian-m-senior-2.webp"
+   ]
+  }
+ },
+ "sea": {
+  "f": {
+   "young": [
+    "sea-f-young-1.webp",
+    "sea-f-young-2.webp"
+   ],
+   "senior": [
+    "sea-f-senior-1.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "sea-m-young-1.webp",
+    "sea-m-young-2.webp"
+   ],
+   "senior": [
+    "sea-m-senior-1.webp"
+   ]
+  }
+ },
+ "white": {
+  "f": {
+   "young": [
+    "white-f-young-1.webp",
+    "white-f-young-2.webp"
+   ],
+   "senior": [
+    "white-f-senior-1.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "white-m-young-1.webp",
+    "white-m-young-2.webp"
+   ],
+   "senior": [
+    "white-m-senior-1.webp"
+   ]
+  }
+ },
+ "black": {
+  "f": {
+   "young": [
+    "black-f-young-1.webp",
+    "black-f-young-2.webp"
+   ],
+   "senior": [
+    "black-f-senior-1.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "black-m-young-1.webp",
+    "black-m-young-2.webp"
+   ],
+   "senior": [
+    "black-m-senior-1.webp"
+   ]
+  }
+ },
+ "hispanic": {
+  "f": {
+   "young": [
+    "hispanic-f-young-1.webp",
+    "hispanic-f-young-2.webp"
+   ],
+   "senior": [
+    "hispanic-f-senior-1.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "hispanic-m-young-1.webp",
+    "hispanic-m-young-2.webp"
+   ],
+   "senior": [
+    "hispanic-m-senior-1.webp"
+   ]
+  }
+ },
+ "mideast": {
+  "f": {
+   "young": [
+    "mideast-f-young-1.webp",
+    "mideast-f-young-2.webp"
+   ],
+   "senior": [
+    "mideast-f-senior-1.webp"
+   ]
+  },
+  "m": {
+   "young": [
+    "mideast-m-young-1.webp",
+    "mideast-m-young-2.webp"
+   ],
+   "senior": [
+    "mideast-m-senior-1.webp"
+   ]
+  }
+ }
+}

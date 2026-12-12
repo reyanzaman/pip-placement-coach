@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, asState } from "@/lib/api";
 import { spring, stagger } from "@/lib/motion";
 import { usePip } from "@/lib/store";
-import type { CheckpointResult, Course, QuizQuestion, Slide } from "@/lib/types";
+import type { CheckpointResult, Course, Person, QuizQuestion, Slide } from "@/lib/types";
 import { speak, stopSpeaking } from "@/lib/voice";
 import { CAST, Classroom, castName, type CastNames } from "../graphics/Classroom";
 import { FitRing } from "../graphics/FitRing";
@@ -36,7 +36,7 @@ function courseSteps(c: Course, names?: CastNames): LoadStep[] {
 }
 
 /** Pip's built-in mini course (used when OpenMAIC isn't available): slides with spoken narration. */
-function SlidePlayer({ slides, onSpeaker, names }: { slides: Slide[]; onSpeaker: (id: string | null) => void; names?: CastNames }) {
+function SlidePlayer({ slides, onSpeaker, names, counsellor }: { slides: Slide[]; onSpeaker: (id: string | null) => void; names?: CastNames; counsellor?: Person }) {
   const [i, setI] = useState(0);
   const [dir, setDir] = useState(1);
   const [talking, setTalking] = useState(false);
@@ -46,7 +46,7 @@ function SlidePlayer({ slides, onSpeaker, names }: { slides: Slide[]; onSpeaker:
   const narrate = async () => {
     if (talking) { stopSpeaking(); setTalking(false); onSpeaker(null); return; }
     setTalking(true); onSpeaker("maya");
-    await speak(s.narration, undefined, { voice: "Leda", pitch: 1.1 });
+    await speak(s.narration, undefined, counsellor?.voice ? { voice: counsellor.voice, style: counsellor.voice_style, gender: counsellor.gender } : { voice: "Leda", pitch: 1.1 });
     setTalking(false); onSpeaker(null);
   };
   return (
@@ -213,7 +213,7 @@ export function Prepare() {
           <p className="lead">A short course built from your gaps, taught by {castName("maya", names)} with candidates {names?.arif ?? "Arif"} and {names?.lin ?? "Lin"}, and reviewed by {names?.sam ?? "Sam"}. Checkpoints prove each skill and lift your chances.</p>
         </div>
         <div aria-live="polite">
-          <Classroom speaking={talker ?? speaker} names={names} />
+          <Classroom speaking={talker ?? speaker} names={names} faces={course?.people} />
           {(talker ?? speaker) && <p className="tiny" style={{ textAlign: "center" }}>{castName((talker ?? speaker)!, names)} is speaking</p>}
         </div>
       </div>
@@ -238,7 +238,7 @@ export function Prepare() {
             <div className="stack">
               {course.notice && <p className="small" role="note" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {course.notice}</p>}
               <p className="small">{course.message || "Pip's mini course"}</p>
-              <SlidePlayer slides={course.slides} onSpeaker={setTalker} names={names} />
+              <SlidePlayer slides={course.slides} onSpeaker={setTalker} names={names} counsellor={course.people?.maya} />
             </div>
           ) : course?.status === "succeeded" && (course.embed_url || course.url) ? (
             <div className="stack">

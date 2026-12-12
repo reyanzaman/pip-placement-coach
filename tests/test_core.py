@@ -223,3 +223,121 @@ def _check_quota_fallback():
 
 
 _check_quota_fallback()
+
+
+def _check_memory_and_rating():
+    """Ask Pip's session note, history trimming, the CV rating and the sample student. No API calls."""
+    import random
+    from unlockd import agent, resume, v2
+    from unlockd.agui import _context
+    S = agent.new_session()
+    S["profile"]["skills"] = {"python": "CV: Campus Shuttle Tracker", "sql": "Experience: tutor database"}
+    S["profile"]["cv"] = {"name": "Test Student", "experience": [{"title": "Part-time tutor, Bright Minds (6 months)", "org": "", "dates": ""}]}
+    S["v2"] = {"stage": "cv", "prefs": {"roles": ["Data analyst"], "location": {"label": "Sepang, Malaysia"}, "radius_km": 40, "countries": ["Malaysia"]},
+               "jobs": [{"id": "j1", "title": "Data Intern", "company": "Acme", "chance": 31.5, "band": "Maybe", "fit": 0.5, "missing": ["Tableau"]},
+                        {"id": "j2", "title": "BI Intern", "company": "Beta", "chance": 12.0, "band": "Long shot", "fit": 0.2, "missing": []}],
+               "selected": ["j1"], "plan": {"j1": "apply"}, "analysis": {"summary": {"avg_now": 31.5, "avg_prepared": 50}, "gap_skills": ["Tableau"],
+                                                                         "decisions": {"j1": {"prepared": {"chance": 50.0}, "prep_days": 6}}},
+               "projects": [], "resume": None, "applications": {"j1": {"status": "submitted"}}, "interview": {"j1": {"readiness": 72, "turns": 4, "mode": "competitive", "rank": 2}},
+               "course": {"status": "idle"}}
+    c = _context(S)
+    for must in ("Test Student", "Python (CV: Campus Shuttle Tracker)", "Part-time tutor", "Data analyst", "Sepang", "job_id j1",
+                 "chance now 31.5%", "if prepared 50.0%", "highest chance overall: Data Intern at Acme 31.5%", "readiness 72/100", "ranked 2 of 4",
+                 "Data Intern at Acme: submitted", "Tableau"):
+        assert must in c, (must, c)
+    assert len(c) < 4000, len(c)
+    # history: old turns shrink to words only, the newest stay whole, system notes are dropped
+    msgs = [{"role": "system", "content": "old note"}]
+    for i in range(30):
+        msgs += [{"role": "user", "content": f"q{i} " + "x" * 900}, {"role": "assistant", "content": "", "tool_calls": [{"id": f"t{i}"}]},
+                 {"role": "tool", "tool_call_id": f"t{i}", "content": "y" * 900}, {"role": "assistant", "content": f"a{i}"}]
+    h = agent.history(msgs)
+    assert h[0]["role"] == "user" and not any(m["role"] == "system" for m in h)
+    assert h[-1]["content"] == "a29" and sum(m["role"] == "tool" for m in h) == 3       # last 3 turns keep their tool calls
+    assert all(len(m.get("content") or "") <= 400 for m in h[:-12])                    # older turns are clipped
+    assert sum(len(str(m)) for m in h) < 16000
+    # CV rating: computed in code, honest labels, only cited sources
+    r = resume.validate({"basics": {"name": "Test Student", "email": "t@example.com", "summary": "Data student who builds things.",
+                                    "profiles": [{"network": "LinkedIn", "url": "https://linkedin.com/in/test"}]},
+                         "work": [{"name": "Acme", "position": "Intern", "highlights": ["Cut report time by 40%", "Led a team of 4", "Wrote the the docs",
+                                                                                         "Fixed 12 bugs", "Served 300 users", "Saved RM2,000"]}]})
+    out = resume.measure(r, "word " * 520, 1, 92, {"python", "sql"})
+    m = {x["key"]: x for x in out["measures"]}
+    assert m["metrics"]["verdict"] == "ahead" and m["words"]["verdict"] == "ahead" and m["linkedin"]["verdict"] == "ahead"
+    assert out["overall"]["label"] == "Ahead of most" and out["overall"]["of"] == 3
+    assert m["typos"]["verdict"] == "below" and "repeats" in m["typos"]["fix"]
+    assert m["pages"]["verdict"] == "info" and m["keywords"]["verdict"] == "below"
+    assert all(x["source"]["url"].startswith("https://") and x["source"]["kind"] in ("industry data", "survey", "official") for x in out["measures"])
+    assert not any("75%" in x["note"] for x in out["measures"])                        # the ATS-rejection myth never appears
+    weak = resume.measure(resume.validate({"basics": {"name": "A"}, "work": [{"name": "B", "position": "C", "highlights": ["Helped in 2025"]}]}), "w " * 100, 1, 60, set())
+    assert weak["overall"]["label"] == "Typical" and weak["measures"][0]["verdict"] == "behind" and "keywords" not in {x["key"] for x in weak["measures"]}
+    # sample student: name matches the country, contacts are fictional
+    for country in ("Malaysia", "United Kingdom", "Japan"):
+        pp = v2.sample_persona(country, random.Random(7))
+        assert pp["email"].endswith("@example.com") and country.split()[-1] in pp["city"], pp
+    names = {v2.sample_persona("Malaysia", random.Random(i))["name"] for i in range(12)}
+    assert len(names) > 3 and "Aina Rahman" not in names, names
+    print("memory, rating and sample checks passed")
+
+
+_check_memory_and_rating()
+
+
+def _check_unlock_and_trace():
+    """The Unlock engine per project (counts, unlocked companies, chance lift, the honest zero) and the activity log. No API calls."""
+    from unlockd import agent, jobs as jobsdb, llm, v2
+    S = agent.new_session()
+    S["profile"]["skills"] = {"python": "CV: listed in skills", "sql": "Experience: tutor database"}
+    pool = [{"id": "u1", "title": "Data Intern", "company": "Acme", "skills": ["python", "sql"], "logo": ""},               # qualified now
+            {"id": "u2", "title": "Backend Intern", "company": "Beta", "skills": ["python", "fastapi", "docker"], "logo": ""},  # 1/3 -> 3/3
+            {"id": "u3", "title": "API Intern", "company": "Gamma", "skills": ["python", "docker", "rest api", "git"], "logo": ""},
+            {"id": "u4", "title": "Frontend Intern", "company": "Delta", "skills": ["react", "typescript", "css"], "logo": ""},
+            {"id": "u5", "title": "Mystery Intern", "company": "Eps", "skills": [], "logo": ""}]                               # no skills: not counted
+    S["v2"] = {"stage": "projects", "busy": False, "prefs": {"radius_km": 50, "countries": ["Malaysia"]}, "selected": ["u2"],
+               "jobs": [{"id": "u2", "title": "Backend Intern", "company": "Beta", "distance_km": 10, "country": "Malaysia", "logo": ""}],
+               "pool": pool, "plan": {"u2": "prepare"}, "analysis": None, "applications": {}, "interview": {}, "resume": None,
+               "course": {}, "projects": [{"id": "p1", "template": "rest-api", "title": "Deployed REST API with auth and tests",
+                                           "skills": ["Python", "FastAPI"], "status": "todo", "for_jobs": ["u2"]},
+                                          {"id": "p2", "template": "ml-service", "title": "ML prediction model served behind an API",
+                                           "skills": ["Python"], "status": "todo", "for_jobs": ["u2"]}]}
+    desc = {"u2": "You must have Python, FastAPI and Docker. Internship for students."}
+    real_get = jobsdb.get
+    jobsdb.get = lambda jid: {**{k: x[k] for x in pool if x["id"] == jid for k in ("id", "title", "company")}, "skills": {s for x in pool if x["id"] == jid for s in x["skills"]},
+                              "description": desc.get(jid, ""), "location": "Cyberjaya", "url": "", "source": "test", "posted": "", "country": "Malaysia"} \
+        if any(x["id"] == jid for x in pool) else None
+    try:
+        v2._unlock_all(S)
+    finally:
+        jobsdb.get = real_get
+    u = S["v2"]["projects"][0]["unlock"]
+    assert (u["total"], u["now"], u["after"], u["gained"], u["pct"]) == (4, 1, 3, 2, 200), u
+    assert u["new_skills"] == ["Docker", "FastAPI", "Git", "PostgreSQL", "REST APIs", "Testing"], u["new_skills"]
+    assert [e["company"] for e in u["examples"]] == ["Beta", "Gamma"] and u["examples"][0]["chosen"]     # the student's pick comes first
+    assert u["proves"] == ["Python"]                                                                     # listed-only skill gets public proof
+    assert len(u["lift"]) == 1 and u["lift"][0]["after"] > u["lift"][0]["before"], u["lift"]
+    z = S["v2"]["projects"][1]["unlock"]                                                                 # honest zero: opens nothing here
+    assert (z["gained"], z["after"], z["pct"], z["examples"]) == (0, 1, 0, []), z
+    assert "_t0" not in u and "_t0" not in z
+    # activity log: code steps with timings, an AI call inside a step counts towards it, one outside becomes its own step
+    S["live"] = []
+    e = v2.step(S, "match", "Matching your skills")
+    fake = v2._traced(lambda messages, session="-", tools=None, as_json=False: {"ok": 1})
+    fake([], S["id"])
+    e.update(state="done", summary="2 skills")
+    fake([], session=S["id"])
+    S["live"].append({"tool": "find_internships", "label": "Searching", "state": "done", "summary": "", "blocked": False, "error": None})
+    real_session, real_spent = v2.session, llm.spent
+    v2.session, llm.spent = (lambda sid, pc: S), (lambda sid=None: 0.0123)
+    try:
+        t = v2.trace(S["id"])
+    finally:
+        v2.session, llm.spent = real_session, real_spent
+    by = {s["label"]: s for s in t["steps"]}
+    assert by["Matching your skills"]["kind"] == "ai" and by["Matching your skills"]["ai_calls"] == 1 and by["Matching your skills"]["ms"] is not None
+    assert by["Running the Unlock engine"]["kind"] == "code" and by["Running the Unlock engine"]["status"] == "done"
+    assert by["Writing with AI"]["kind"] == "ai" and by["Searching"]["ms"] is None                       # a plain step first seen done: no made-up time
+    assert t["ai_calls"] == 2 and t["spend_usd"] == 0.0123 and t["count"] == len(t["steps"]) == 5, t
+    print("unlock engine and activity log checks passed")
+
+
+_check_unlock_and_trace()

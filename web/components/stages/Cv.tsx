@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, fileUrl, NotReadyError, SessionExpiredError, asState } from "@/lib/api";
 import { spring } from "@/lib/motion";
 import { usePip } from "@/lib/store";
-import type { RenderResult, Resume, Template } from "@/lib/types";
+import type { CvRating, RenderResult, Resume, Template } from "@/lib/types";
+import { AtsXrayPanel } from "../graphics/AtsXray";
+import { CvRatingPanel } from "../graphics/CvRating";
 import { PaperPreview } from "../graphics/PaperPreview";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
@@ -58,7 +60,7 @@ function validate(cv: Resume): Errors {
   else if (!EMAIL.test(b.email.trim())) e["b-email"] = "That doesn't look like an email (name@example.com).";
   const digits = (b.phone ?? "").replace(/\D/g, "").length;
   if (b.phone?.trim() && (!PHONE.test(b.phone.trim()) || digits < 7 || digits > 15)) e["b-phone"] = "Use 7–15 digits with spaces, + or - (e.g. +60 12-345 6789).";
-  if (b.url?.trim() && !URL_RE.test(b.url.trim())) e["b-url"] = "Use a web address like aina.dev or https://aina.dev.";
+  if (b.url?.trim() && !URL_RE.test(b.url.trim())) e["b-url"] = "Use a web address like you.dev or https://you.dev.";
   for (const k of Object.keys(SPECS) as ListKey[]) {
     ((cv as unknown as Record<string, Record<string, unknown>[]>)[k] ?? []).forEach((it, i) => {
       for (const f of SPECS[k].fields) {
@@ -241,6 +243,23 @@ export function CvBuilder() {
     return () => { live = false; };
   }, [ver, !!cv]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Peer rating: computed in code on the server and cached there by content, so re-fetching after each save is cheap.
+  const [rating, setRating] = useState<CvRating | null>(null);
+  const [rating404, setRating404] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingErr, setRatingErr] = useState("");
+  const [rver, setRver] = useState(0);
+  useEffect(() => {
+    if (!cv || save.s === "saving" || rating404) return;
+    let live = true;
+    setRatingBusy(true); setRatingErr("");
+    api.rating()
+      .then((r) => { if (live) setRating(r); })
+      .catch((e) => { if (!live) return; if (e instanceof NotReadyError) setRating404(true); else setRatingErr(`Couldn't measure your CV. ${why(e)}`); })
+      .finally(() => { if (live) setRatingBusy(false); });
+    return () => { live = false; };
+  }, [ver, rver, !!cv]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const load = useCallback(async () => {
     setProblem(null);
     try {
@@ -409,6 +428,8 @@ export function CvBuilder() {
             </section>
           )}
 
+          {!rating404 && <CvRatingPanel rating={rating} loading={ratingBusy} error={ratingErr} onRetry={() => setRver((v) => v + 1)} />}
+
           <section className="card stack" aria-labelledby="design-h">
             <h2 id="design-h" className="card-title">Design</h2>
             <div className="tpl-grid" role="group" aria-label="CV design">
@@ -501,9 +522,11 @@ export function CvBuilder() {
             {files?.docx && <a className="btn" href={fileUrl(files.docx)} download><Icon name="download" />Word</a>}
             <Button variant={files ? "primary" : "default"} className="cv-next" onClick={() => go("interview")} disabled={busy === "tailor"}>Continue to interview<Icon name="arrow" /></Button>
           </div>
-          {files?.xray?.issues && files.xray.issues.length > 0 && <p className="tiny" style={{ margin: 0 }}>ATS notes: {files.xray.issues.join(" ")}</p>}
+          <Button size="sm" variant="ghost" className="cv-xray-link" onClick={() => document.getElementById("ats-xray")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" })}>
+            <Icon name="down" size={14} />See how a hiring system reads it{files?.xray?.issues?.length ? ` (${files.xray.issues.length} note${files.xray.issues.length > 1 ? "s" : ""})` : ""}</Button>
         </div>
       </div>
+      <AtsXrayPanel jobs={jobs} job={tailorJob} refresh={ver} />
     </div>
   );
 }

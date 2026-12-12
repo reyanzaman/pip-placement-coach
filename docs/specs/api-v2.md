@@ -32,7 +32,8 @@ The page polls it every second while `busy` is true, otherwise after each action
   "projects": [Project],
   "resume": Resume,
   "applications": {"job_id": Application},
-  "interview": {"job_id": {"readiness": 0, "turns": 0}},
+  "interview": {"job_id": {"readiness": 0, "turns": 0, "q": 1,
+                "interviewer": {"name": "", "gender": "m|f", "voice": "", "face": "/faces/…webp", "voice_style": "", "started": 0}}},
   "spend_usd": 0.0, "model": "gemini-3.8-flash"
 }
 ```
@@ -96,7 +97,8 @@ This is JSON Resume (jsonresume.org schema) with a design block:
 | `POST /api/v2/select` | `{id, job_ids}` | builds the Analysis; stage → `analysis` |
 | `POST /api/v2/plan` | `{id, choices: {job_id: "apply" \| "prepare"}}` | jobs set to "prepare" go through course → projects; stage → `prepare`, or `cv` if all are "apply" |
 | `POST /api/v2/course` | `{id, job_id}` | starts OpenMAIC generation for that job's gaps (falls back to Pip's built-in mini-course when OpenMAIC is unreachable) |
-| `POST /api/v2/course/cast` | `{id}` | picks (once per session) the random, region-matched classroom cast: counsellor, classmates and reviewer; returns the state |
+| `POST /api/v2/course/cast` | `{id}` | draws the random, region-matched classroom people (counsellor, two classmates, reviewer) into `course.people`, each with `name, gender, face, voice, voice_style`; a new course after a finished one draws new people; returns the state |
+| `GET /api/v2/trace?id` | – | "What Pip did": the session's steps, newest last (max 300): `{steps: [{tool, label, summary, at, ms, status, kind: "code"\|"ai", ai_calls}], count, ai_calls, busy, spend_usd, model}` |
 | `POST /api/v2/checkpoint` | `{id, skill, answers: [{q, a}]}` | AI-graded checkpoint quiz; stores a score in `course.checkpoints`; a score of 70+ marks the skill as proven ("Pip course checkpoint") |
 | `POST /api/v2/quiz` | `{id, skill}` | returns `{questions: [{q, kind: "mcq\|short", options?}]}` for a checkpoint |
 | `POST /api/v2/projects/publish` | `{id, project_id, token, repo, private}` | creates a GitHub repo with README, starter code and a Pages site; adds the evidence; rescoring |
@@ -106,12 +108,37 @@ This is JSON Resume (jsonresume.org schema) with a design block:
 | `POST /api/v2/resume/render` | `{id}` | renders PDF + DOCX for the current resume and meta; returns `{pdf, docx, ats}` |
 | `GET /api/v2/resume/preview?id` | – | HTML preview (same template the PDF uses), shown in an iframe |
 | `GET /api/v2/resume/json?id` | – | JSON Resume download (for the Reactive Resume import) |
+| `GET /api/v2/resume/xray?id&job_id?` | – | ATS X-ray, computed in code (no AI): the original upload and Pip's CV parsed alike; see "ATS X-ray" below |
 | `POST /api/v2/apply/prepare` | `{id, job_ids}` | cover letter, answers, email and files per job; status `draft` |
 | `POST /api/v2/apply/fill` | `{id, job_id}` | **local only:** Playwright opens the listing, fills the form, streams screenshots, stops before submit → `awaiting_approval` |
 | `POST /api/v2/apply/submit` | `{id, job_id}` | **only from the user's click:** presses the final submit → `submitted` |
 | `POST /api/v2/apply/status` | `{id, job_id, status}` | the user submitted it themselves, or tracking (`manual`, `submitted`, `interview`, `offer`, `rejected`) |
 | `POST /agui` | AG-UI RunAgentInput | "Ask Pip" chat, mock interview and Q&A. Streams text plus A2UI surfaces (tool result `{a2ui_operations: […]}`) |
 | `POST /api/tts` | `{id, text, voice}` | WAV (exists) |
+
+### ATS X-ray (GET /api/v2/resume/xray?id=…&job_id=…)
+`unlockd/resume.py` `xray_compare` → `unlockd/cv.py` `xray_detail`. `before` is the student's original upload (the path
+`agent.add_cv` keeps in `S["original_xray"]`), `after` is the PDF the current resume renders to; both are parsed the same
+way. `job_id` is optional (default: the resume's tailored job, else the first selected job) and only adds keywords.
+Cached per content hash (file bytes or resume JSON, plus the job's skills).
+```jsonc
+{"job": {"id": "", "title": "", "company": ""} | null,
+ "before": XraySide | null,           // null when there's no original file
+ "before_reason": "",                 // why: no CV uploaded / experience typed / file gone after a restart
+ "after": XraySide, "delta": 39 | null}
+// XraySide
+{"file": "cv-ab12.pdf", "kind": "pdf|docx|image|scanned", "score": 61,
+ "lost": [{"points": 15, "what": "Two columns", "why": "The text was read straight across both columns and mixed up: …"}],
+ "lines": [{"t": "Sepang, Selangor EDUCATION", "spans": [[17, 26, "head|lost|kw|contact|junk"]], "seams": [17], "mixed": true}],
+ "more_lines": 0, "order": "across|stream",   // across = a two-column page read line by line across the page
+ "sections": [{"name": "Education|Experience|Projects|Skills", "line": 3 | null}], "contact": {"email": 1 | null, "phone": 2 | null},
+ "layout": {"columns": true, "merged": 11, "tables": 0, "images": 0, "pages": 1},
+ "keywords": {"matched": ["python"], "missing": ["tableau"], "pct": 67, "names": {"python": "Python"}} | null,
+ "note": "",   // the honest limits for a photo, scanned PDF or Word file
+ "ocr": ""}    // photo / scanned PDF only: what Pip's OCR recovered, for reference (an ATS sees no text)
+```
+Scoring (same rules as `cv.xray`, plus reading a two-column page across): −8 per missing standard heading, −10 no email,
+−5 no phone, −15 columns, −10 tables, −5 images, −5 unreadable symbols; a photo or scanned PDF scores 5.
 
 ## Competitive interview (unlockd/arena.py)
 
@@ -137,7 +164,7 @@ The user and three AI rivals with similar profiles answer the same four question
 
 | Route | Body | Effect |
 |---|---|---|
-| `POST /api/v2/arena/start` | `{id, job_id}` | builds the rivals, the interviewer and 4 questions (about 7 s). Names, genders, voices and personas (`persona: {vibe, traits}`) are drawn in code from per-country pools; `est_minutes` is computed |
+| `POST /api/v2/arena/start` | `{id, job_id}` | builds the rivals, the interviewer and 4 questions (about 7 s). Names, genders, voices and personas (`persona: {vibe, traits}`) are drawn fresh in code from one shared per-country pool (unlockd/arena.py), each with a matching portrait `face` (web/public/faces/) and a TTS `voice_style`; `est_minutes` is computed |
 | `POST /api/v2/arena/answer` | `{id, answer, seconds?, spoken?, probed?}` | the user's answer to the current question. Rivals' answers were prepared in the background when the question was shown, so they come back at once. A vague first answer may instead return `{probe}` (the interviewer cuts in, decided in code, at most 2 per interview); resend with `probed: true`. After the last question status is `judging`. Already finished: returns the state with `finished: true` |
 | `POST /api/v2/arena/ask` | `{id, key, question}` | the user questions a rival about the latest round (once per rival per round, 3 per interview); the reply joins that rival's transcript for the blind judge |
 | `POST /api/v2/arena/reply` | `{id, answer}` | the user's reply when a rival questioned them (`rounds[i].challenge`, ~15% of interviews, code-decided); empty = declined |
@@ -147,3 +174,8 @@ The user and three AI rivals with similar profiles answer the same four question
 A 503 response means the AI service is busy. The UI keeps the typed answer and offers "Send again".
 
 The regular interview stays the Pip chat mock interview: `/agui`, "Run a mock interview for job <id>".
+
+
+## Unlock engine (unlockd/engine.py, v2.unlock_for)
+
+On the projects stage each project carries `unlock`, computed in code over every in-scope listing the student searched (`v.pool`): `{total, now, after, gained, pct, new_skills, proves, examples: [{id, title, company, logo, chosen}], lift: [{id, title, company, logo, before, after}]}`. `pct` is null when the student qualifies for 0 listings now; a project that opens nothing reports `gained: 0` and shows what it proves instead.

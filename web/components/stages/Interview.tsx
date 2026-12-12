@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { spring } from "@/lib/motion";
 import { usePip } from "@/lib/store";
-import { listen, speechSupported, stopSpeaking } from "@/lib/voice";
+import { listen, setDefaultSpeaker, speechSupported, stopSpeaking } from "@/lib/voice";
 import { Readiness, Waveform } from "../graphics/Waveform";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
@@ -22,6 +22,9 @@ function Regular({ jobId }: { jobId: string }) {
   const job = state?.jobs.find((j) => j.id === jobId);
   const r = state?.interview?.[jobId];
   useEffect(() => () => stop.current(), []);
+  // While this one-to-one is open, the chat's spoken replies use the interviewer's own voice (not Pip's).
+  const iv = r?.interviewer;
+  useEffect(() => { setDefaultSpeaker(iv?.voice ? { voice: iv.voice, style: iv.voice_style, gender: iv.gender } : null); return () => setDefaultSpeaker(null); }, [iv?.voice, iv?.voice_style, iv?.gender]);
   const mic = () => {
     if (listening) { stop.current(); return; }
     stopSpeaking();

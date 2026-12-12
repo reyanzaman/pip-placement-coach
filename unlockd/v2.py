@@ -5,6 +5,7 @@ Routes for later stages (course, projects, resume, apply) live in prep.py and sh
 """
 import json
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 from . import agent, llm
 from . import jobs as jobsdb
 from .chance import chance, decide, evidence_level, requirements, skill_level
-from .engine import matches
+from .engine import matches, qualified, unlocks
 from .skills import PROJECTS, SKILLS, canon, km, locate, nice, scan
 
 router = APIRouter()
@@ -37,10 +38,87 @@ def busy(S: dict, on: bool) -> None:
     S["v2"]["busy"] = on
 
 
+class _Step(dict):
+    """A visible step that stamps its finish time (t1) when its state leaves 'running', for the activity log."""
+    def __setitem__(self, k, val):
+        super().__setitem__(k, val)
+        if k == "state" and val != "running" and "t1" not in self:
+            super().__setitem__("t1", time.time())
+
+    def update(self, *a, **kw):
+        super().update(*a, **kw)
+        if self.get("state") != "running" and "t1" not in self:
+            super().__setitem__("t1", time.time())
+
+
 def step(S: dict, tool: str, label: str) -> dict:
-    e = agent.step(S, tool)
-    e["label"] = label
+    """Same shape as agent.step, plus a start time and a place in the session's activity log (S["log"]),
+    which outlives the S["live"] resets."""
+    e = _Step(tool=tool, label=label, state="running", summary="", blocked=False, error=None, t0=time.time(),
+              _tid=threading.get_ident())
+    S["live"].append(e)
+    S.setdefault("log", []).append(e)
     return e
+
+
+def note(S: dict, tool: str, label: str, summary: str, t0: float) -> None:
+    """A finished code step for the activity log only (not shown in the stage's own step list)."""
+    S.setdefault("log", []).append(_Step(tool=tool, label=label, state="done", summary=summary, blocked=False,
+                                         error=None, t0=t0, t1=time.time()))
+
+
+# Every AI call shows in the activity log: inside a running step of the same thread it counts towards that step,
+# otherwise it becomes its own step, labelled from the function that made it. Behaviour of llm.chat is unchanged.
+AI_LABELS = {"prep.quiz": "Writing a checkpoint quiz", "prep.checkpoint": "Marking your checkpoint answers",
+             "prep.fill_brief": "Writing the project brief", "apply.prepare_one": "Writing why you fit the job",
+             "classroom._builtin": "Writing the classroom slides", "classroom._openmaic": "Building the classroom",
+             "arena._rival_answers": "Writing the other candidates' answers", "arena.start": "Setting up the interview panel",
+             "arena._challenge": "Interviewer follow-up question", "arena.ask": "The panel answers your question",
+             "arena.reply": "Interviewer reply", "arena._judge": "Judging the interview",
+             "agent._one_pack": "Writing the cover letter and email", "agent.turn": "Thinking about your message",
+             "agent.run_mission": "Summing up the mission", "cv.extract_profile": "Structuring your CV",
+             "cv.tailor": "Tailoring the CV wording"}
+
+
+def _ai_label() -> str:
+    f = sys._getframe(2)
+    while f:
+        key = f"{f.f_globals.get('__name__', '').rsplit('.', 1)[-1]}.{f.f_code.co_qualname.split('.')[0]}"
+        if key in AI_LABELS:
+            return AI_LABELS[key]
+        f = f.f_back
+    return "Writing with AI"
+
+
+def _traced(fn):
+    def chat(*a, **kw):
+        S = agent.SESSIONS.get(kw.get("session", a[1] if len(a) > 1 else "-"))
+        if not S:
+            return fn(*a, **kw)
+        tid, log = threading.get_ident(), S.setdefault("log", [])
+        e = next((x for x in reversed(log) if x.get("_tid") == tid and x.get("state") == "running"
+                  and time.time() - x["t0"] < 180), None)  # worker threads are reused: ignore a step left running long ago
+        own = e is None
+        if own:
+            e = _Step(tool="ai", label=_ai_label(), state="running", summary="", blocked=False, error=None,
+                      t0=time.time(), _tid=tid)
+            log.append(e)
+        e["ai_calls"] = e.get("ai_calls", 0) + 1
+        try:
+            out = fn(*a, **kw)
+        except Exception as ex:
+            if own:
+                e.update(state="error", summary=f"The AI call failed ({type(ex).__name__})")
+            raise
+        if own:
+            e.update(state="done", summary=f"{llm.MODEL}")
+        return out
+    chat.traced = True
+    return chat
+
+
+if not getattr(llm.chat, "traced", False):  # ponytail: wraps the module attribute; callers use llm.chat(...)
+    llm.chat = _traced(llm.chat)
 
 
 def background(S: dict, fn, *args) -> None:
@@ -109,10 +187,68 @@ def state(S: dict) -> dict:
                                       "job_type", "salary_min", "start_date", "months_experience", "has_degree")},
             "name": _natural(cv.get("name", "")), "email": cv.get("email", ""), "phone": cv.get("phone", ""), "links": pr.get("links", {}),
             "skills": [{"key": k, "skill": nice(k), "evidence": e} for k, e in sorted(p["skills"].items())]}
+    if v["stage"] == "projects" and v["projects"]:
+        _unlock_all(S)
     return {**{k: v[k] for k in ("stage", "busy", "jobs", "selected", "analysis", "plan", "course", "projects", "resume",
                                  "applications", "interview")},
             "steps": S["live"], "profile": prof, "spend_usd": round(llm.spent(S["id"]), 4), "model": llm.MODEL,
             "fresh": S.get("fresh_v2", {}), "arena": v.get("arena")}
+
+
+def _unlock_all(S: dict) -> None:
+    """Attach the Unlock numbers to each project (on the Projects stage only). A finished project keeps the numbers
+    from before it was built, so the screen can still say what it opened up."""
+    for p in S["v2"]["projects"]:
+        key = str(hash((tuple(sorted(S["profile"]["skills"].items())), tuple(S["v2"]["selected"]), len(S["v2"].get("pool") or ()),
+                        tuple(p.get("for_jobs") or ()), p.get("template"))))  # the page polls: recompute only when an input changed
+        if p.get("unlock") and (p.get("status") in ("published", "done") or p["unlock"].get("key") == key):
+            continue
+        try:
+            u = unlock_for(S, p)
+        except Exception as ex:  # never break the page over the extra numbers
+            print("[v2] unlock failed:", type(ex).__name__, ex, flush=True)
+            continue
+        old = p.get("unlock") or {}
+        if (old.get("now"), old.get("after"), old.get("total")) != (u["now"], u["after"], u["total"]):
+            note(S, "unlock", "Running the Unlock engine", f"{p['title'][:60]}: {u['now']} → {u['after']} of {u['total']} "
+                 f"listings (+{u['gained']}), {len(u['lift'])} chance{'s' if len(u['lift']) != 1 else ''} rescored", u.pop("_t0"))
+        u.pop("_t0", None)
+        p["unlock"] = {**u, "key": key}
+
+
+def unlock_for(S: dict, p: dict) -> dict:
+    """The Unlock engine for one project, in code over the listings this student's search found:
+    how many they qualify for now and after it, which listings it opens, and each chosen job's chance before/after."""
+    t0, v, have = time.time(), S["v2"], S["profile"]["skills"]
+    t = next((x for x in PROJECTS if x["id"] == p.get("template")), None)
+    teach = set(t["skills"]) if t else {canon(s) or s.lower() for s in p["skills"]}
+    pool = v.get("pool") or [{**{k: c.get(k, "") for k in ("id", "title", "company", "logo")},
+                              "skills": sorted((jobsdb.get(c["id"]) or {}).get("skills", ()))} for c in v["jobs"]]  # older sessions
+    pool = [{**j, "skills": set(j["skills"])} for j in pool if j["skills"]]
+    mine = set(have)
+    new = teach - mine
+    now = sum(qualified(mine, j["skills"]) for j in pool)
+    chosen = set(p.get("for_jobs") or v["selected"])
+    won = sorted(unlocks(mine, new, pool), key=lambda j: j["id"] not in chosen)  # the student's own picks first
+    examples, seen = [], set()
+    for j in won:
+        if j["company"].lower() not in seen:
+            seen.add(j["company"].lower())
+            examples.append({"id": j["id"], "title": j["title"], "company": j["company"], "logo": j.get("logo", ""),
+                             "chosen": j["id"] in chosen})
+    proof = {s: f"Published project: {p['title']}" for s in teach if evidence_level(have.get(s, ""))[0] < 0.72}  # stronger proof stays
+    lift = []
+    for jid in [i for i in v["selected"] if i in chosen] or list(chosen):
+        j, c = jobsdb.get(jid), next((x for x in v["jobs"] if x["id"] == jid), {})
+        if not j:
+            continue
+        j = {**j, "distance_km": c.get("distance_km"), "country": c.get("country") or j.get("country", "")}
+        u = user_view(S, j)
+        a, b = chance(u, j)["chance"], chance({**u, "skills": {**u["skills"], **proof}}, j)["chance"]
+        lift.append({"id": jid, "title": j["title"], "company": j["company"], "logo": c.get("logo", ""), "before": a, "after": b})
+    return {"total": len(pool), "now": now, "after": now + len(won), "gained": len(won),
+            "pct": round(100 * len(won) / now) if now else None, "new_skills": [nice(s) for s in sorted(new)],
+            "proves": [nice(s) for s in sorted(proof.keys() & mine)], "examples": examples[:8], "lift": lift, "_t0": t0}
 
 
 def _natural(name: str) -> str:
@@ -385,6 +521,8 @@ def run_search(S: dict) -> None:
     pool = list(hits.values()) if len(hits) >= 5 else pool
     cards = sorted((card(S, j) for j in pool), key=lambda c: (not c["stops"], c["chance"], c["fit"]), reverse=True)
     v["jobs"] = cards[:40]
+    v["pool"] = [{"id": j["id"], "title": j["title"], "company": j["company"], "skills": sorted(j["skills"]),
+                  "logo": j["logo"] if re.match(r"https://", j.get("logo") or "") else ""} for j in pool]  # the Unlock engine's market
     e.update(state="done", summary=f"{len(pool)} listings in scope, showing the best {len(v['jobs'])}")
     S["fresh_v2"] = {"at": time.time(), "count": len(pool)}
     v["stage"] = "jobs"
@@ -458,8 +596,11 @@ def select(b: Select, x_passcode: str | None = Header(None)):
     if not ids:
         raise HTTPException(400, "Pick at least one job")
     v["selected"] = ids
+    t0 = time.time()
     with _lock:
-        analyse(S, ids)
+        a = analyse(S, ids)
+    note(S, "analyse", "Scoring your chances", f"{len(ids)} job{'s' if len(ids) != 1 else ''}: about {a['summary']['avg_now']}% now, "
+         f"{a['summary']['avg_prepared']}% prepared; {a['summary']['gaps']} skill gap{'s' if a['summary']['gaps'] != 1 else ''}", t0)
     v["stage"] = "analysis"
     return state(S)
 
@@ -480,7 +621,7 @@ def project_for(gaps: set[str], wanted: set[str] = frozenset()) -> dict | None:
 @router.post("/api/v2/plan")
 def plan(b: Plan, x_passcode: str | None = Header(None)):
     S = session(b.id, x_passcode)
-    v = S["v2"]
+    t0, v = time.time(), S["v2"]
     v["plan"] = {k: ("prepare" if c == "prepare" else "apply") for k, c in b.choices.items() if k in v["selected"]}
     prep = [k for k, c in v["plan"].items() if c == "prepare"]
     gaps = {s for k in prep for g in (v["analysis"] or {}).get("decisions", {}).get(k, {}).get("gaps", []) for s in [g["skill"]]}
@@ -499,6 +640,8 @@ def plan(b: Plan, x_passcode: str | None = Header(None)):
                               "kind": "gap" if gaps & set(t["skills"]) else "showcase",
                               "brief": "", "steps": [], "status": "todo", "repo_url": "", "pages_url": "", "cv_line": "",
                               "for_jobs": targets})
+    note(S, "plan", "Planning apply-now or prepare", f"{len(v['plan']) - len(prep)} apply now, {len(prep)} to prepare"
+         + (f"; project: {v['projects'][-1]['title'][:70]}" if v["projects"] else ""), t0)
     v["stage"] = "prepare" if prep else "cv"
     return state(S)
 
@@ -506,6 +649,32 @@ def plan(b: Plan, x_passcode: str | None = Header(None)):
 @router.get("/api/v2/state")
 def get_state(id: str, x_passcode: str | None = Header(None)):
     return state(session(id, x_passcode))
+
+
+AI_TOOLS = {"build_cv", "application_pack", "mock_interview", "interview_turn", "render_ui", "ai"}  # v1 steps made outside v2.step
+
+
+@router.get("/api/v2/trace")
+def trace(id: str, x_passcode: str | None = Header(None)):
+    """'What Pip did': every step of this session, oldest first, with timing and whether code or AI did it."""
+    S = session(id, x_passcode)
+    log, now = S.setdefault("log", []), time.time()
+    for e in S.get("trace", []) + S["live"]:  # steps made by agent.step directly (Ask Pip, v1 tools): stamped when first seen
+        if not isinstance(e, _Step) and not e.get("_logged"):
+            e.update(_logged=True, _open=e.get("state") == "running", t0=e.get("t0") or now)
+            log.append(e)
+    for e in log:
+        if e.get("_open") and "t1" not in e and e.get("state") != "running":
+            e["t1"] = now  # ponytail: finish time of a plain step is when a poll first saw it done
+    del log[:-300]  # ponytail: keep the last 300 steps per session
+    out = [{"tool": e.get("tool", ""), "label": e.get("label") or agent.LABELS.get(e.get("tool", ""), e.get("tool", "")),
+            "summary": str(e.get("summary") or e.get("error") or "")[:200], "at": round(e["t0"], 2),
+            "ms": round(((e.get("t1") or now) - e["t0"]) * 1000) if e.get("t1") or e.get("state") == "running" else None,
+            "status": "blocked" if e.get("blocked") else e.get("state", "done"),
+            "kind": "ai" if e.get("ai_calls") or e.get("tool") in AI_TOOLS else "code", "ai_calls": e.get("ai_calls", 0)}
+           for e in sorted(log, key=lambda e: e["t0"])]
+    return {"steps": out, "count": len(out), "ai_calls": sum(s["ai_calls"] for s in out), "busy": S["v2"]["busy"],
+            "spend_usd": round(llm.spent(S["id"]), 4), "model": llm.MODEL}
 
 
 class Stage(BaseModel):
@@ -561,3 +730,86 @@ def add_skill(b: AddSkill, x_passcode: str | None = Header(None)):
     with _lock:
         S["profile"]["skills"][k] = "Told Unlockd: you added it on the skill check"
     return state(S)
+
+
+# ---------------------------------------------------------------- "Try with a sample student": a random FICTIONAL persona
+SAMPLE_PLACES = {  # country -> (city as typed in the brief, university). Fictional students at real, public universities.
+    "malaysia": [("Sepang, Malaysia", "Xiamen University Malaysia"), ("Kuala Lumpur, Malaysia", "Universiti Malaya"),
+                 ("Penang, Malaysia", "Universiti Sains Malaysia"), ("Johor Bahru, Malaysia", "Universiti Teknologi Malaysia"),
+                 ("Cyberjaya, Malaysia", "Multimedia University")],
+    "singapore": [("Singapore", "National University of Singapore"), ("Singapore", "Nanyang Technological University")],
+    "indonesia": [("Jakarta, Indonesia", "Universitas Indonesia"), ("Bandung, Indonesia", "Institut Teknologi Bandung")],
+    "thailand": [("Bangkok, Thailand", "Chulalongkorn University")], "vietnam": [("Ho Chi Minh City, Vietnam", "Vietnam National University")],
+    "philippines": [("Quezon City, Philippines", "University of the Philippines")], "china": [("Shanghai, China", "Fudan University")],
+    "hong kong": [("Hong Kong", "University of Hong Kong")], "japan": [("Tokyo, Japan", "Waseda University")],
+    "india": [("Bengaluru, India", "Christ University"), ("Pune, India", "Savitribai Phule Pune University")],
+    "pakistan": [("Lahore, Pakistan", "Lahore University of Management Sciences")], "bangladesh": [("Dhaka, Bangladesh", "BRAC University")],
+    "australia": [("Melbourne, Australia", "Monash University")], "new zealand": [("Auckland, New Zealand", "University of Auckland")],
+    "united kingdom": [("Manchester, United Kingdom", "University of Manchester")], "ireland": [("Dublin, Ireland", "University College Dublin")],
+    "germany": [("Munich, Germany", "Technical University of Munich")], "netherlands": [("Amsterdam, Netherlands", "University of Amsterdam")],
+    "france": [("Lyon, France", "Universite Claude Bernard Lyon 1")], "spain": [("Madrid, Spain", "Universidad Politecnica de Madrid")],
+    "united states": [("Austin, United States", "University of Texas at Austin")], "canada": [("Toronto, Canada", "University of Toronto")],
+    "united arab emirates": [("Dubai, United Arab Emirates", "University of Dubai")], "south africa": [("Cape Town, South Africa", "University of Cape Town")],
+}
+SAMPLE_LANG = {"indonesia": "Bahasa Indonesia", "thailand": "Thai", "vietnam": "Vietnamese", "china": "Mandarin", "hong kong": "Cantonese",
+               "japan": "Japanese", "india": "Hindi", "pakistan": "Urdu", "bangladesh": "Bengali", "germany": "German", "netherlands": "Dutch",
+               "france": "French", "spain": "Spanish", "philippines": "Filipino", "united arab emirates": "Arabic"}
+SAMPLE_PAY = {"malaysia": 1200, "singapore": 1000}  # monthly internship allowance floor in local currency; 0 = not set
+
+
+def sample_persona(country: str, rng=None) -> dict:
+    """A random fictional student whose name matches the country (Malay, Chinese or Indian names for Malaysia).
+    Contacts are example.com / octocat only; the experience is ordinary and believable for a Year 2 student."""
+    import random
+    from .arena import cast  # the same per-country name pools as the interview panel
+    rng = rng or random.Random()
+    c = country.strip().lower() if country.strip().lower() in SAMPLE_PLACES else "malaysia"
+    try:
+        who = cast(c, n=1, rng=rng)[0]
+    except Exception:  # noqa: BLE001  the pools belong to another module: never break the sample on them
+        who = {"name": rng.choice(["Nur Aisyah", "Tan Wei Ming", "Kavitha Raj"]), "origin": "Malay"}
+    city, uni = rng.choice(SAMPLE_PLACES[c])
+    langs = ["English"] + (["Bahasa Malaysia"] if c == "malaysia" else [])
+    extra = {"Chinese": "Mandarin", "Indian": "Tamil", "Malay": "Malay" if c == "singapore" else ""}.get(who.get("origin", ""), "") \
+        if c in ("malaysia", "singapore") else SAMPLE_LANG.get(c, "")
+    langs += [extra] if extra and extra not in langs else []
+    centre = "Bright Minds Tuition Centre" if c in ("malaysia", "singapore", "india", "pakistan", "bangladesh") else "Bright Minds Learning Centre"
+    short = "".join(w[0] for w in uni.split() if w[0].isupper())[:5]
+    return {"name": who["name"], "country": c.title() if c != "united arab emirates" else "United Arab Emirates", "city": city, "university": uni,
+            "email": "".join(re.findall(r"[a-z]+", who["name"].lower())[:2])[:14] + ".demo@example.com",
+            "phone": "+60 12-000 0000" if c == "malaysia" else "+00 000 000 0000", "languages": langs, "salary": SAMPLE_PAY.get(c, 0),
+            "experience": f"Part-time tutor, {centre} (6 months, 2025): taught maths and Excel to 12 students a week.\n"
+                          "Campus Shuttle Tracker (3 months): built a Flask web app in Python with SQL, used by 40 students.\n"
+                          f"Cleaned and charted survey data in Excel for the {short} Computing Society."}
+
+
+def sample_cv(pp: dict) -> bytes:
+    """The persona's CV in a 'designer' two-column layout (the ATS check flags it, which is the point of the demo)."""
+    import pymupdf
+    left = (f"CONTACT\n{pp['email']}\n{pp['phone']}\n{pp['city']}\n\nSKILLS\nPython\nSQL\nFlask\nHTML / CSS\nGit\nExcel\n\n"
+            f"LANGUAGES\n{', '.join(pp['languages'])}")
+    right = (f"{pp['name'].upper()}  (fictional demo persona)\nSoftware Engineering student, Year 2\n\n"
+             f"EDUCATION\nBSc (Hons) Software Engineering, {pp['university']}, 2024 - 2028\nCGPA 3.52. Coursework: Databases, Web Development, Data Structures\n\n"
+             "PROJECTS\nCampus Shuttle Tracker - Flask web app showing live shuttle times for students,\nbuilt with Python, Flask and SQLite, used by a class of 40 students\n"
+             "Library Seat Finder - HTML/CSS/JavaScript page that shows free study seats\n\n"
+             "EXPERIENCE\nPart-time Tutor, " + pp["experience"].split(", ", 1)[1].split(" (")[0] + ", 2025\nTaught maths and basic Excel to 12 students each week\n\n"
+             "ACTIVITIES\nMember, campus Computing Society. Volunteer, campus open day 2025")
+    with agent._files_lock, pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect(pymupdf.Rect(0, 0, 200, 842), color=None, fill=(0.17, 0.2, 0.36))
+        for y in (60, 260, 430):  # decorative 'icons' that ATS software can't read
+            page.draw_circle((40, y), 9, color=None, fill=(0.98, 0.75, 0.2))
+        page.insert_textbox(pymupdf.Rect(58, 50, 198, 820), left, fontsize=9, color=(1, 1, 1), lineheight=1.5)
+        page.insert_textbox(pymupdf.Rect(220, 50, 570, 820), right, fontsize=10.5, lineheight=1.45)
+        return doc.tobytes()
+
+
+@router.get("/api/v2/sample")
+def sample(id: str, country: str = "Malaysia", x_passcode: str | None = Header(None)):
+    from fastapi.responses import Response
+    session(id, x_passcode)
+    pp = sample_persona(country[:60])
+    slug = re.sub(r"[^a-z]+", "_", pp["name"].lower()).strip("_")
+    return Response(sample_cv(pp), media_type="application/pdf",
+                    headers={"X-Sample": json.dumps({k: pp[k] for k in ("name", "country", "city", "salary", "experience")}),
+                             "Content-Disposition": f'inline; filename="{slug}_demo_cv.pdf"'})

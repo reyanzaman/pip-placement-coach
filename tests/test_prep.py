@@ -167,10 +167,8 @@ with httpx.Client(base_url="http://localhost:3100", transport=httpx.MockTranspor
 assert len(ids) == 4 and all(i.startswith("pip-c") for i in ids) and seen[-1][1] == "openmaic_access=tok", seen
 del os.environ["OPENMAIC_ACCESS_CODE"]
 S = {"v2": {"prefs": {"location": {"label": "Sepang, Selangor, Malaysia", "country": "Malaysia"}}}, "profile": {}}
-cast = classroom.pick_cast(S)
-assert set(cast) == {"maya", "arif", "lin", "sam"} and len(set(cast.values())) == 4 and set(cast.values()) <= set(classroom.NAMES["my"])
-assert classroom.country_code({"v2": {"prefs": {"location": {"label": "Leeds, United Kingdom"}}}, "profile": {}}) == "gb"
-assert classroom.country_code({"v2": {"prefs": {}}, "profile": {}}) == "my"
+cast, ppl = classroom.pick_cast(S)  # more cast checks: tests/test_people.py
+assert set(cast) == {"maya", "arif", "lin", "sam"} and len(set(cast.values())) == 4 and all(ppl[k]["name"] == n for k, n in cast.items())
 assert "playwright install chromium" in FIX_BROWSER and fill_error(Exception("BrowserType.launch: Executable doesn't exist")) == FIX_BROWSER
 assert "Traceback" not in fill_error(TimeoutError("Timeout 45000ms exceeded")) and "yourself" in fill_error(RuntimeError("x"))
 

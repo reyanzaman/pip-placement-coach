@@ -17,7 +17,8 @@ export const castName = (id: string, names?: CastNames) => {
 };
 
 /** A classroom stage with a board and four seats; the speaker's seat pulses. */
-export function Classroom({ speaking, you = true, names }: { speaking?: string | null; you?: boolean; names?: CastNames }) {
+export type CastFaces = Partial<Record<(typeof CAST)[number]["id"], { face?: string }>>;
+export function Classroom({ speaking, you = true, names, faces }: { speaking?: string | null; you?: boolean; names?: CastNames; faces?: CastFaces }) {
   const reduce = useReducedMotion();
   const seats = [{ x: 60, y: 150 }, { x: 140, y: 168 }, { x: 260, y: 168 }, { x: 340, y: 150 }];
   return (
@@ -39,7 +40,12 @@ export function Classroom({ speaking, you = true, names }: { speaking?: string |
             )}
             <motion.g animate={on && !reduce ? { y: [0, -4, 0] } : { y: 0 }} transition={{ duration: 0.6, repeat: on ? Infinity : 0 }}>
               <circle cx={s.x} cy={s.y} r="24" fill={c.color} opacity={speaking && !on ? 0.45 : 1} />
-              <text x={s.x} y={s.y + 6} textAnchor="middle" fontSize="18" fontWeight="800" fill="#fff">{n.charAt(0).toUpperCase()}</text>
+              {faces?.[c.id]?.face ? (
+                <g opacity={speaking && !on ? 0.55 : 1}>
+                  <clipPath id={`seat-${c.id}`}><circle cx={s.x} cy={s.y} r="22" /></clipPath>
+                  <image href={faces[c.id]!.face} x={s.x - 22} y={s.y - 22} width="44" height="44" clipPath={`url(#seat-${c.id})`} preserveAspectRatio="xMidYMid slice" />
+                </g>
+              ) : <text x={s.x} y={s.y + 6} textAnchor="middle" fontSize="18" fontWeight="800" fill="#fff">{n.charAt(0).toUpperCase()}</text>}
             </motion.g>
             <text x={s.x} y={s.y + 44} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink-2)">{n.split(" ")[0].slice(0, 12)}</text>
           </g>

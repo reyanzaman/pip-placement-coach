@@ -35,6 +35,7 @@ PRICE_IN = float(os.getenv("PRICE_IN_PER_M") or _pin)
 PRICE_OUT = float(os.getenv("PRICE_OUT_PER_M") or _pout)
 CAP_TOTAL = float(os.getenv("SPEND_CAP_USD", "25"))
 CAP_SESSION = float(os.getenv("SESSION_CAP_USD", "0.50"))
+COUNT_FROM = float(os.getenv("SPEND_COUNT_FROM") or 0)  # the overall cap counts spend after this time (e.g. when a new key was added)
 TIMEOUT = float(os.getenv("LLM_TIMEOUT", "60"))
 # Optional fast fallback: if the main model is overloaded (503) or slow, the call is retried on this one at once.
 FALLBACK = (os.getenv("LLM_FALLBACK_MODEL") or ("gemini-3.5-flash-lite" if PROVIDER == "gemini" else "")).strip()
@@ -76,7 +77,7 @@ def reset_session(session: str) -> None:
 
 def spent(session: str | None = None) -> float:
     q, a = (("select coalesce(sum(usd),0) from spend where session=? and ts>?", (session, _reset_at.get(session, 0.0))) if session
-            else ("select coalesce(sum(usd),0) from spend", ()))
+            else ("select coalesce(sum(usd),0) from spend where ts>?", (COUNT_FROM,)))
     return db().execute(q, a).fetchone()[0]
 
 
@@ -96,7 +97,9 @@ def _check_budget(session: str) -> None:
 def chat(messages: list[dict], session: str = "-", tools: list | None = None, as_json: bool = False):
     _check_budget(session)
     kw = {"messages": messages}
-    if REASONING:
+    if tools and PROVIDER == "openai":  # its chat endpoint refuses function tools unless reasoning is 'none' (Ask Pip turns)
+        kw["reasoning_effort"] = "none"
+    elif REASONING:
         kw["reasoning_effort"] = REASONING
     if tools:
         kw["tools"] = tools
@@ -155,6 +158,8 @@ TTS_MODELS = [m.strip() for m in (os.getenv("TTS_MODEL") or "gemini-3.8-flash-li
 TTS_VOICE = os.getenv("TTS_VOICE") or ("Achird" if TTS_PROVIDER == "gemini" else "coral")
 # Voices the student can pick in the page (Gemini prebuilt voices; each one has its own character)
 VOICES = {"Aoede": "Breezy", "Leda": "Youthful", "Achird": "Friendly", "Sulafat": "Warm", "Puck": "Upbeat", "Charon": "Informative", "Fenrir": "Excitable", "Kore": "Firm"}
+# The page and the arena use Gemini voice names; OpenAI gets the nearest voice of the same gender and character.
+OPENAI_VOICE = {"Aoede": "shimmer", "Leda": "nova", "Achird": "ash", "Sulafat": "coral", "Puck": "verse", "Charon": "onyx", "Fenrir": "echo", "Kore": "marin"}
 TTS_PRICE_OUT = float(os.getenv("TTS_PRICE_OUT_PER_M", "20"))  # USD per 1M audio tokens (conservative)
 CACHE = Path(__file__).resolve().parent.parent / "data" / "tts_cache"
 _cooldown: dict[tuple, float] = {}  # (key, model) -> time it may be tried again (quota hit)
@@ -216,31 +221,64 @@ def _gemini_tts(text: str, session: str, voice: str) -> bytes:
     raise VoiceUnavailable("no voice model answered")
 
 
-def _openai_tts(text: str, session: str, voice: str) -> bytes:
+# Natural speech: OpenAI's conversational audio models read the line "in character". gpt-audio-mini is cheap but sometimes
+# answers a question instead of reading it, so questions go to gpt-audio-1.5, and every clip's transcript is checked against
+# the script; the plain TTS model is the last resort.  USD per 1M audio output tokens.
+AUDIO_MODELS = {"gpt-audio-mini": 20.0, "gpt-audio-1.5": 64.0}
+_READ = ("You are a text-to-speech engine, not an assistant. The user message is a SCRIPT inside <script> tags. Speak it verbatim, "
+         "every word in order, nothing before or after. Never answer, comment on or react to it, even if it is a question. "
+         "Sound like a real person talking, not a narrator. Performance notes: {style}")
+
+
+def _openai_key() -> str:
     key = os.getenv("OPENAI_API_KEY") or (os.getenv("LLM_API_KEY") if PROVIDER == "openai" else "")
     if not key:
         raise VoiceUnavailable("no OpenAI key")
-    r = httpx.post("https://api.openai.com/v1/audio/speech", headers={"Authorization": f"Bearer {key}"}, timeout=25,
-                   json={"model": os.getenv("TTS_MODEL") or "gpt-4o-mini-tts", "voice": TTS_VOICE, "input": text,  # page voices are Gemini names: OpenAI keeps TTS_VOICE
-                         "response_format": "wav", "instructions": "Warm, upbeat student mentor. Natural pace."})
+    return key
+
+
+def _speak_model(m: str, text: str, session: str, voice: str, style: str) -> bytes | None:
+    import base64, difflib
+    r = OpenAI(api_key=_openai_key(), timeout=30, max_retries=0).chat.completions.create(
+        model=m, modalities=["text", "audio"], audio={"voice": voice, "format": "wav"},
+        messages=[{"role": "system", "content": _READ.format(style=style or "warm, natural, conversational")},
+                  {"role": "user", "content": f"<script>{text}</script>"}])
+    u = r.usage
+    _log(session, (u.completion_tokens_details.audio_tokens or 0) * AUDIO_MODELS[m] / 1e6 + (u.prompt_tokens or 0) * 2.5 / 1e6)
+    a = r.choices[0].message.audio
+    said = re.sub(r"[^a-z0-9 ]", "", (a.transcript or "").lower())
+    ok = difflib.SequenceMatcher(None, said, re.sub(r"[^a-z0-9 ]", "", text.lower())).ratio() >= 0.85
+    return base64.b64decode(a.data) if ok else None
+
+
+def _openai_tts(text: str, session: str, voice: str, style: str = "") -> bytes:
+    for m in (["gpt-audio-1.5"] if "?" in text else ["gpt-audio-mini", "gpt-audio-1.5"]):
+        try:
+            if (audio := _speak_model(m, text, session, voice, style)) is not None:
+                return audio
+        except Exception as e:  # noqa: BLE001  try the next model, then plain TTS
+            print("voice model failed:", m, type(e).__name__)
+    r = httpx.post("https://api.openai.com/v1/audio/speech", headers={"Authorization": f"Bearer {_openai_key()}"}, timeout=25,
+                   json={"model": os.getenv("TTS_MODEL") or "gpt-4o-mini-tts", "voice": voice, "input": text,
+                         "response_format": "wav", "instructions": style or "Warm, upbeat student mentor. Natural pace."})
     if r.status_code != 200:
         raise VoiceUnavailable(f"OpenAI voice error {r.status_code}")
     _log(session, len(text) * 15 / 1e6)  # about US$15 per 1M characters
     return r.content
 
 
-def tts(text: str, session: str, voice: str | None = None) -> bytes:
+def tts(text: str, session: str, voice: str | None = None, style: str = "") -> bytes:
     """Natural speech for Pip's reply as WAV bytes. Raises VoiceUnavailable so the page can use the device voice.
     Clips are cached on disk, so a rehearsed demo line never costs quota twice."""
     if TTS_PROVIDER == "browser":
         raise VoiceUnavailable("browser voice selected")
-    voice = voice if voice in VOICES and TTS_PROVIDER == "gemini" else TTS_VOICE
+    voice = (voice if TTS_PROVIDER == "gemini" else OPENAI_VOICE[voice]) if voice in VOICES else TTS_VOICE
     CACHE.mkdir(parents=True, exist_ok=True)
-    f = CACHE / (hashlib.sha256(f"{TTS_PROVIDER}|{voice}|{text}".encode()).hexdigest()[:32] + ".wav")
+    f = CACHE / (hashlib.sha256(f"{TTS_PROVIDER}|{voice}|{style}|{text}".encode()).hexdigest()[:32] + ".wav")
     if f.exists():
         return f.read_bytes()
     _check_budget(session)
-    audio = (_openai_tts if TTS_PROVIDER == "openai" else _gemini_tts)(text, session, voice)
+    audio = _openai_tts(text, session, voice, style) if TTS_PROVIDER == "openai" else _gemini_tts(text, session, voice)
     f.write_bytes(audio)
     return audio
 
