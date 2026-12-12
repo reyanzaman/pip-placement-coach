@@ -1,19 +1,27 @@
 "use client";
 import { motion, useReducedMotion } from "motion/react";
 
+/** The four seats. Names come from the course (random, local to the user's country); these are fallbacks. */
 export const CAST = [
-  { id: "maya", name: "Counsellor Maya", role: "Teacher", color: "#5848e0", initial: "M" },
-  { id: "arif", name: "Candidate Arif", role: "Confident", color: "#0e9a68", initial: "A" },
-  { id: "lin", name: "Candidate Lin", role: "Careful", color: "#b06a00", initial: "L" },
-  { id: "sam", name: "Reviewer Sam", role: "Reviewer", color: "#0a72c9", initial: "S" },
+  { id: "maya", title: "Counsellor", name: "Maya", role: "Teacher", color: "#5848e0" },
+  { id: "arif", title: "Candidate", name: "Arif", role: "Confident", color: "#0e9a68" },
+  { id: "lin", title: "Candidate", name: "Lin", role: "Careful", color: "#b06a00" },
+  { id: "sam", title: "Reviewer", name: "Sam", role: "Reviewer", color: "#0a72c9" },
 ] as const;
+export type CastNames = Partial<Record<(typeof CAST)[number]["id"], string>>;
+const nameOf = (c: (typeof CAST)[number], names?: CastNames) => names?.[c.id] || c.name;
+/** "Counsellor Nurul Aisyah": a seat's title and its course name. */
+export const castName = (id: string, names?: CastNames) => {
+  const c = CAST.find((x) => x.id === id);
+  return c ? `${c.title} ${nameOf(c, names)}` : "";
+};
 
 /** A classroom stage with a board and four seats; the speaker's seat pulses. */
-export function Classroom({ speaking, you = true }: { speaking?: string | null; you?: boolean }) {
+export function Classroom({ speaking, you = true, names }: { speaking?: string | null; you?: boolean; names?: CastNames }) {
   const reduce = useReducedMotion();
   const seats = [{ x: 60, y: 150 }, { x: 140, y: 168 }, { x: 260, y: 168 }, { x: 340, y: 150 }];
   return (
-    <svg viewBox="0 0 400 230" width="100%" role="img" aria-label={`Classroom: ${CAST.map((c) => c.name).join(", ")}${speaking ? `; ${CAST.find((c) => c.id === speaking)?.name} is speaking` : ""}`}>
+    <svg viewBox="0 0 400 230" width="100%" role="img" aria-label={`Classroom: ${CAST.map((c) => castName(c.id, names)).join(", ")}${speaking ? `; ${castName(speaking, names)} is speaking` : ""}`}>
       <rect x="110" y="14" width="180" height="92" rx="10" fill="var(--panel)" stroke="var(--line-2)" />
       <rect x="124" y="28" width="80" height="8" rx="4" fill="var(--brand)" opacity=".8" />
       {[46, 60, 74].map((y, i) => <motion.rect key={y} x="124" y={y} height="6" rx="3" fill="var(--line-2)" initial={{ width: 0 }} animate={{ width: [110, 140, 90][i] }} transition={{ duration: 0.8, delay: 0.3 + i * 0.2 }} />)}
@@ -22,7 +30,7 @@ export function Classroom({ speaking, you = true }: { speaking?: string | null; 
         initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1.2, delay: 0.6 }} />
       <rect x="20" y="206" width="360" height="6" rx="3" fill="var(--line)" />
       {CAST.map((c, i) => {
-        const s = seats[i], on = speaking === c.id;
+        const s = seats[i], on = speaking === c.id, n = nameOf(c, names);
         return (
           <g key={c.id}>
             {on && !reduce && (
@@ -31,9 +39,9 @@ export function Classroom({ speaking, you = true }: { speaking?: string | null; 
             )}
             <motion.g animate={on && !reduce ? { y: [0, -4, 0] } : { y: 0 }} transition={{ duration: 0.6, repeat: on ? Infinity : 0 }}>
               <circle cx={s.x} cy={s.y} r="24" fill={c.color} opacity={speaking && !on ? 0.45 : 1} />
-              <text x={s.x} y={s.y + 6} textAnchor="middle" fontSize="18" fontWeight="800" fill="#fff">{c.initial}</text>
+              <text x={s.x} y={s.y + 6} textAnchor="middle" fontSize="18" fontWeight="800" fill="#fff">{n.charAt(0).toUpperCase()}</text>
             </motion.g>
-            <text x={s.x} y={s.y + 44} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink-2)">{c.name.split(" ")[1]}</text>
+            <text x={s.x} y={s.y + 44} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink-2)">{n.split(" ")[0].slice(0, 12)}</text>
           </g>
         );
       })}

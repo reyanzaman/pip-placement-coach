@@ -1,12 +1,15 @@
-/* compact: dense one-page layout for long CVs */
-body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #111; }
-h1 { font-size: ${h1}pt; margin: 0; }
-.label { margin: 0; }
-.contact { margin: 1pt 0 0 0; color: #333; }
-h2 { font-size: ${h2}pt; margin: ${half}pt 0 1pt 0; color: $accent; border-bottom: 0.5px solid #999; }
-.item { margin: 0 0 1pt 0; }
-.row { margin: 0; }
-.date { color: #444; }
-ul { margin: 0; padding-left: 12pt; }
+/* Compact: dense, left-aligned, built to fit a long CV on one page. Accent name over a heavy rule,
+   small accent headings with a hairline, title and organisation on one line. */
+.head { padding-bottom: 5pt; border-bottom: 2pt solid $accent; margin-bottom: 2pt; }
+h1 { font-size: ${s200}pt; line-height: 1.1; font-weight: bold; color: $accent; }
+.label { font-size: ${s108}pt; font-weight: bold; color: #24292f; margin-top: 1pt; }
+.contact { font-size: ${s92}pt; color: #57606a; margin-top: 2pt; }
+h2 { font-size: ${s92}pt; font-weight: bold; text-transform: uppercase; color: $accent;
+     margin: ${gap}pt 0 2pt 0; padding-bottom: 1pt; border-bottom: 0.5pt solid #d0d7de; }
+.item { margin: 0 0 ${half}pt 0; }
+ul { margin-top: 0; padding-left: 11pt; }
 li { margin: 0; }
-p { margin: 0; }
+.date { color: #57606a; }
+.sub { font-size: ${s92}pt; }
+
+/* base */

@@ -28,13 +28,15 @@ def _context(S: dict) -> str:
     """What Pip v2 knows, so the chat can answer about the user's own jobs, gaps and plan."""
     v = S.get("v2") or {}
     jobs = {j["id"]: j for j in v.get("jobs", [])}
-    sel = [f"{jobs[i]['title']} at {jobs[i]['company']} (job_id {i}, chance now {jobs[i]['chance']}%)" for i in v.get("selected", []) if i in jobs]
+    ids = list(dict.fromkeys([*v.get("selected", []), *v.get("plan", {})]))
+    sel = [f"{jobs[i]['title']} at {jobs[i]['company']} (job_id {i}, chance now {jobs[i]['chance']}%)" for i in ids if i in jobs]
     a = v.get("analysis") or {}
     gaps = a.get("gap_skills", [])
     return (f"[CONTEXT, not from the student] Journey stage: {v.get('stage')}. Selected jobs: {'; '.join(sel) or 'none yet'}. "
             f"Gap skills: {', '.join(gaps) or 'none'}. Plan: {json.dumps(v.get('plan', {}))}. "
             f"Projects: {', '.join(p['title'] + ' (' + p['status'] + ')' for p in v.get('projects', [])) or 'none'}. "
-            "For a mock interview use the job_id given. For questions about a skill, teach briefly and offer a quick check.")
+            "For a mock interview use the job_id given here; the student names jobs by title and company. Never show a "
+            "job_id to the student. For questions about a skill, teach briefly and offer a quick check.")
 
 
 def _action_text(content: str) -> str:
@@ -97,7 +99,7 @@ def _ops(card: dict, sid: str) -> list[dict]:
             for o in b["options"]:
                 lab = add({"component": "Text", "text": o})
                 btns.append(add({"component": "Button", "child": lab, "action": {"event": {"name": "choose", "context": {"text": o}}}}))
-            root.append(add({"component": "Row", "children": btns, "wrap": True}))
+            root.append(add({"component": "Row", "children": btns}))  # A2UI v0.9 Row has no wrap key; the renderer rejects unknown keys
     comps.insert(0, {"id": "root", "component": "Column", "children": root})
     ops = [{"version": "v0.9", "createSurface": {"surfaceId": sid, "catalogId": CATALOG}},
            {"version": "v0.9", "updateComponents": {"surfaceId": sid, "components": comps}}]

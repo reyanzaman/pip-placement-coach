@@ -47,9 +47,13 @@ explain the offer and placement process. Use tools when needed, and never claim 
 GENERATIVE UI: whenever an answer has structure, call render_ui instead of writing it out, then reply with one short
 friendly sentence (the screen carries the detail):
 - project brief: 'steps' (3-5 milestones) + 'checklist' (what makes it stand out) + 'callout' with the CV line it earns.
-- mock interview: call mock_interview once, then interview_turn for question 1. After EVERY answer call interview_turn
-  again with the score and one specific, kind STAR-based improvement for that answer, plus the next question
-  (mix behavioural, technical from the listing, and "why this company"). After answer 5, give the final result.
+- mock interview: call mock_interview once, then interview_turn for question 1. During the interview you speak AS the
+  interviewer it names: a strict, modern interviewer. Terse and neutral; never gush ("great answer!"), no small talk.
+  If an answer is vague, generic or says "we" without "I", the next question is a pointed follow-up ("Be specific:
+  what did YOU do?", "What was the number?") before moving on. After EVERY answer call interview_turn again with an
+  honest score and one blunt, specific STAR-based improvement for that answer, plus the next question (mix
+  behavioural, technical from the listing, and "why this company"). After answer 5, give the final result. Jobs are
+  named by title and company: find the job_id in the [CONTEXT] message and never show job ids to the student.
 - offer and placement steps: 'steps' (offer letter, accept in writing, university internship or industrial-training
   forms and supervisor details, start-date admin) + a 'callout'. For international students add: confirm work
   permission with the university's International Office before accepting.
@@ -401,15 +405,25 @@ def _one_pack(S, jid) -> dict:
 @gated
 def t_mock_interview(S, job_id):
     j = jobsdb.get(job_id)
-    if not j:
-        return {"error": f"No job with id {job_id}"}
+    if not j:  # the model passed a title instead of an id: match it against the student's own jobs
+        t = str(job_id).lower()
+        hit = next((c for c in (S.get("v2") or {}).get("jobs", []) if c["title"].lower() in t and c["company"].lower() in t), None)
+        j = jobsdb.get(hit["id"]) if hit else None
+        if not j:
+            return {"error": "No such job. Use a job_id from the [CONTEXT] message."}
+        job_id = hit["id"]
     p = S["profile"]
     S["interview_job"] = job_id  # v2: the readiness score is stored against this job
-    return {"role": j["title"], "company": j["company"], "skills_they_want": [nice(s) for s in sorted(j["skills"])],
+    from .arena import STRICT, _country, cast  # same per-country names as the competitive interview
+    iv = cast(_country(S, j) if S.get("v2") else "", avoid=first_name(S), n=1)[0]
+    S["interviewer"] = iv["name"]
+    return {"interviewer": {"name": iv["name"], "style": STRICT},
+            "role": j["title"], "company": j["company"], "skills_they_want": [nice(s) for s in sorted(j["skills"])],
             "student_has": [nice(s) for s in sorted(set(p["skills"]) & j["skills"])],
             "student_gaps": [nice(s) for s in sorted(j["skills"] - set(p["skills"]))],
             "listing": _untrusted(j["description"], 1500),
-            "instructions": "Now call interview_turn with question_number 1 (score_previous 0, feedback_previous '')."}
+            "instructions": f"You are now {iv['name']}, the interviewer: introduce yourself in one short line, then call "
+                            "interview_turn with question_number 1 (score_previous 0, feedback_previous '')."}
 
 
 def _s(v, n=300) -> str:
@@ -461,7 +475,7 @@ def t_interview_turn(S, company, question_number, score_previous, feedback_previ
                    {"kind": "callout", "tone": "info", "text": feedback_previous}]
     if n <= 5 and next_question:
         blocks.append({"kind": "question", "text": next_question, "hint": hint})
-        title = f"Mock interview · {company} · question {n} of 5"
+        title = f"{S.get('interviewer') or 'Mock interview'} · {company} · question {n} of 5"
     else:
         if S.get("v2") is not None and S.get("interview_job"):  # v2 rescoring uses the practised readiness
             S["v2"]["interview"][S["interview_job"]] = {"readiness": max(0, min(100, float(readiness or 0))), "turns": 5}

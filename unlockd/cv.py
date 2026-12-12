@@ -199,7 +199,7 @@ def xray(path: Path, job_skills: set[str] | None = None) -> dict:
         with pymupdf.open(path) as doc:
             text = "\n".join(p.get_text() for p in doc)
             images = sum(len(p.get_images()) for p in doc)
-            tables = sum(len(p.find_tables().tables) for p in doc)
+            tables = sum(len(p.find_tables(use_layout=False).tables) for p in doc)
             columns = any(_side_by_side(p.get_text("blocks")) for p in doc)
         if len(text.strip()) < 60:
             issues.append("Almost no readable text (scanned or image-based). An ATS sees an empty CV.")

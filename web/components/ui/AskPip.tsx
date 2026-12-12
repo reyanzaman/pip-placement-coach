@@ -68,6 +68,10 @@ export function AskPip() {
   }, [agent, copilotkit, setDown]);
 
   useEffect(() => { setAsk(send); }, [send, setAsk]);
+  const retry = useCallback(async () => {
+    setDown(false);
+    try { await copilotkit.runAgent({ agent }); } catch (e) { console.warn("[Pip chat] retry failed", e); setDown(true); }
+  }, [agent, copilotkit, setDown]);
 
   // Speak the newest assistant reply when a run finishes (voice on).
   const wasRunning = useRef(false);
@@ -135,8 +139,10 @@ export function AskPip() {
                 </div>
               )}
               {down && (
-                <div className="small" role="status" style={{ position: "absolute", zIndex: 3, inset: "8px 8px auto 8px", padding: "8px 12px", borderRadius: 12, background: "var(--amber-soft)", color: "var(--amber-ink)" }}>
-                  Pip chat is starting. Your message is kept; try again in a moment.
+                <div className="small" role="alert" style={{ position: "absolute", zIndex: 3, inset: "8px 8px auto 8px", padding: "8px 8px 8px 12px", borderRadius: 12, background: "var(--amber-soft)", color: "var(--amber-ink)", display: "flex", gap: 8, alignItems: "center" }}>
+                  <span style={{ flex: 1 }}>Pip couldn&apos;t answer just now (the AI may be busy). Your message is kept.</span>
+                  <Button size="sm" onClick={retry} disabled={agent.isRunning}>Try again</Button>
+                  <Button size="sm" icon variant="ghost" onClick={() => setDown(false)} aria-label="Dismiss"><Icon name="x" size={14} /></Button>
                 </div>
               )}
               {id ? (

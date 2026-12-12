@@ -57,18 +57,11 @@ copy .env.example .env   # fill LLM_API_KEY and JSEARCH_KEY
 
 ## Deployment status
 - The `Dockerfile` builds and runs, with OCR included: `docker build -t pip-agent .` then `docker run -p 8000:8000 --env-file .env pip-agent`. It reads the `PORT` environment variable.
-- **Hosted (deployed 11 Dec 2026)** on a **Render free web service**:
-  - Docker build, Singapore region, service `pip-placement-coach`.
-  - URL: https://pip-placement-coach.onrender.com
-  - Health check: `/healthz`
-- **Source:** public GitHub repo https://github.com/reyanzaman/pip-placement-coach (branch `main`). Render auto-deploys on push.
-- **Secrets** live only in Render's Environment tab: `LLM_API_KEY`, `LLM_API_KEY_BACKUP`, `JSEARCH_KEY` and `DEMO_PASSCODE`, plus the model and price settings from `.env`. The passcode goes to judges only, never into git.
-- **Locked down:** every route that spends AI tokens checks `DEMO_PASSCODE`. On Render (`RENDER_EXTERNAL_URL` set), the app refuses to start without one.
-- **Kept awake:** the free plan sleeps after 15 idle minutes. Two things prevent that:
-  - `server.py` pings its own public `/healthz` every 10 minutes;
-  - `.github/workflows/keep-awake.yml` pings it every 10 minutes as a backup.
-- **Free-hour budget:** the free plan gives 750 instance-hours a month, enough for one always-on service.
-- **Resets:** the session store, generated files and the spend total sit on the container's disk, so they reset on every redeploy or restart. That is fine for a demo.
+- **Hosted from the team laptop** (since 12 Dec 2026): `scripts/demo-up.ps1` runs the API, the web app and OpenMAIC and exposes them through Cloudflare quick tunnels. It needs `DEMO_PASSCODE` in `.env` and Docker Desktop running.
+- **The Render deployment was removed on 12 Dec 2026** at the owner's request; there is no cloud host and no keep-awake workflow any more.
+- **Source:** public GitHub repo https://github.com/reyanzaman/pip-placement-coach (branch `main`).
+- **Locked down:** every route that spends AI tokens checks `DEMO_PASSCODE`. With `PIP_PUBLIC` set, the app refuses to start without one. The passcode goes to judges only, never into git.
+- **Resets:** sessions are in memory and the spend total is per process, so they reset when the server restarts.
 - **Why not Vercel:** serverless functions would lose the in-memory sessions and kill the background mission threads, and they have no Tesseract and can't write to SQLite.
 
 ## Rules the owner has set

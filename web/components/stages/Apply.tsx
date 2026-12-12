@@ -5,6 +5,7 @@ import { api, fileUrl } from "@/lib/api";
 import { spring } from "@/lib/motion";
 import { usePip } from "@/lib/store";
 import type { Application, AppStatus } from "@/lib/types";
+import { StepLoader, useCycle, Working, type LoadStep } from "../ui/Controls";
 import { LanesArt } from "../graphics/StageArt";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
@@ -22,8 +23,21 @@ const LANES: { title: string; statuses: AppStatus[] }[] = [
 
 const copy = (t: string) => navigator.clipboard?.writeText(t);
 
+const FILL = [["launch", "Starting a private browser"], ["open", "Opening the listing"], ["find", "Finding the application form"],
+  ["fill", "Filling in your details and CV"], ["approval", "Waiting for your approval"]] as const;
+/** Auto-fill's real phases as a checklist; the last log line says what happened in the current one. */
+function fillSteps(app: Application): LoadStep[] {
+  const at = app.status === "awaiting_approval" ? 4 : Math.max(0, FILL.findIndex(([k]) => k === app.phase));
+  return FILL.map(([, label], i) => ({ label, state: i < at ? "done" : i === at ? "doing" : "todo",
+    detail: i === at ? (app.status === "awaiting_approval" ? "Nothing is sent until you press Approve" : app.log?.[app.log.length - 1]) : undefined }));
+}
+
 function Detail({ id, app }: { id: string; app: Application }) {
-  const { act, notReady } = usePip();
+  const { act, notReady, state } = usePip();
+  const [err, setErr] = useState("");
+  const drafting = (app.status === "draft" && !app.cover_letter && !!state?.busy);
+  const draftLabel = useCycle([`Tailoring your CV to ${app.job.company}…`, "Writing the cover letter…", "Checking every claim against your CV…",
+    "Answering the usual application questions…", "Rendering the PDF and DOCX…"], drafting, 3000);
   const [letter, setLetter] = useState(app.cover_letter);
   const [answers, setAnswers] = useState(app.answers);
   const [confirm, setConfirm] = useState(false);
@@ -47,7 +61,11 @@ function Detail({ id, app }: { id: string; app: Application }) {
         </div>
         <span className="pill brand">{app.status.replace("_", " ")}</span>
       </div>
-      {app.error && <div className="pill warn" role="alert" style={{ whiteSpace: "normal" }}>{app.error}</div>}
+      {(err || app.error) && app.status !== "filling" && (
+        <p className="small" role="alert" style={{ color: "var(--amber-ink)", margin: 0 }}><Icon name="alert" size={14} /> {err || app.error}</p>
+      )}
+      {drafting && <Working label={draftLabel} />}
+      {(app.status === "filling" || app.status === "awaiting_approval") && <StepLoader title={`Auto-filling ${app.job.company}`} steps={fillSteps(app)} />}
 
       {app.status === "awaiting_approval" && (
         <motion.div initial={{ scale: 0.98, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="stack" style={{ padding: 16, borderRadius: 16, background: "var(--mint-soft)" }}>
@@ -94,10 +112,13 @@ function Detail({ id, app }: { id: string; app: Application }) {
         {mailto && <a className="btn" href={mailto}><Icon name="mail" />Email draft</a>}
         {job.url && <a className="btn" href={job.url} target="_blank" rel="noreferrer"><Icon name="ext" />Listing</a>}
       </div>
-      {(app.status === "draft" || app.status === "failed") && (
+      {(app.status === "draft" || app.status === "failed") && !drafting && (
         <div className="row" style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
-          {notReady.has("/api/v2/apply/fill") ? <span className="small">Auto-fill is coming online.</span> : job.url && (
-            <Button variant="primary" onClick={() => act(() => api.applyFill(id))}><Icon name="sparkle" />Auto-fill on the site</Button>
+          {!app.cover_letter ? (
+            <Button variant="primary" onClick={async () => { setErr(""); await act(() => api.applyPrepare([id]), { onError: setErr }); }}><Icon name="sparkle" />Draft again</Button>
+          ) : notReady.has("/api/v2/apply/fill") ? <span className="small">Auto-fill is coming online.</span> : job.url && (
+            <Button variant="primary" onClick={async () => { setErr(""); await act(() => api.applyFill(id), { onError: (m) => setErr(`Auto-fill didn't start. ${m}`) }); }}>
+              <Icon name="sparkle" />{app.status === "failed" ? "Try auto-fill again" : "Auto-fill on the site"}</Button>
           )}
           <Button onClick={manual}>I&apos;ll submit myself</Button>
           <span className="tiny">Auto-fill runs on Pip&apos;s computer and always stops before the final submit.</span>
@@ -107,7 +128,7 @@ function Detail({ id, app }: { id: string; app: Application }) {
         <div className="stack">
           <p className="sub">Pip will press the final submit button on the {job.company} form for <b>{job.title}</b>. This sends your application and can&apos;t be undone.</p>
           <div className="row">
-            <Button variant="go" size="lg" onClick={async () => { setConfirm(false); await act(() => api.applySubmit(id)); }}>Yes, submit to {job.company}</Button>
+            <Button variant="go" size="lg" onClick={async () => { setConfirm(false); setErr(""); await act(() => api.applySubmit(id), { onError: (m) => setErr(`Not submitted. ${m}`) }); }}>Yes, submit to {job.company}</Button>
             <Button size="lg" onClick={() => setConfirm(false)}>Cancel</Button>
           </div>
         </div>
@@ -133,7 +154,7 @@ export function Apply() {
         targets.length > 0 && (
           <div className="card row spread">
             <span className="small">{targets.length} job{targets.length === 1 ? "" : "s"} ready for an application pack: {targets.slice(0, 3).map((t) => byId[t]?.company).filter(Boolean).join(", ")}{targets.length > 3 ? "…" : ""}</span>
-            <Button variant="primary" disabled={pending} onClick={() => act(() => api.applyPrepare(targets))}>{pending ? <span className="spin" aria-hidden /> : <Icon name="sparkle" />}Prepare applications</Button>
+            {pending ? <Working label="Queuing your application packs…" /> : <Button variant="primary" onClick={() => act(() => api.applyPrepare(targets))}><Icon name="sparkle" />Prepare applications</Button>}
           </div>
         )
       )}

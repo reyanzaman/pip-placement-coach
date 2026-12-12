@@ -1,51 +1,125 @@
 "use client";
-import { motion, Reorder } from "motion/react";
+import { AnimatePresence, motion, Reorder, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, fileUrl, NotReadyError } from "@/lib/api";
+import { api, ApiError, fileUrl, NotReadyError, SessionExpiredError, asState } from "@/lib/api";
 import { spring } from "@/lib/motion";
 import { usePip } from "@/lib/store";
 import type { RenderResult, Resume, Template } from "@/lib/types";
 import { PaperPreview } from "../graphics/PaperPreview";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
+import { Select, Slider, Swatches, useCycle, Working } from "../ui/Controls";
 import { Icon } from "../ui/Icon";
 import { StageHead } from "../ui/StageHead";
 
-type Field = { k: string; label: string; kind?: "text" | "area" | "list"; wide?: boolean };
+type Field = { k: string; label: string; kind?: "text" | "area" | "list" | "date" | "url"; wide?: boolean };
 type ListKey = "work" | "education" | "projects" | "skills" | "languages" | "certificates";
+type Errors = Record<string, string>;
 
 const SPECS: Record<ListKey, { title: string; head: string; fields: Field[]; blank: Record<string, unknown> }> = {
-  work: { title: "Experience", head: "position", blank: { name: "", position: "", startDate: "", endDate: "", highlights: [] },
-    fields: [{ k: "position", label: "Role" }, { k: "name", label: "Organisation" }, { k: "startDate", label: "Start (YYYY-MM)" }, { k: "endDate", label: "End (or blank)" }, { k: "highlights", label: "Highlights, one per line", kind: "list", wide: true }] },
+  work: { title: "Experience", head: "position", blank: { name: "", position: "", location: "", startDate: "", endDate: "", highlights: [] },
+    fields: [{ k: "position", label: "Role" }, { k: "name", label: "Organisation" }, { k: "startDate", label: "Start (e.g. Jun 2025)", kind: "date" }, { k: "endDate", label: "End (or Present)", kind: "date" }, { k: "location", label: "Location", wide: true }, { k: "highlights", label: "Highlights, one per line", kind: "list", wide: true }] },
   education: { title: "Education", head: "institution", blank: { institution: "", studyType: "", area: "", startDate: "", endDate: "", score: "" },
-    fields: [{ k: "institution", label: "Institution", wide: true }, { k: "studyType", label: "Degree" }, { k: "area", label: "Field" }, { k: "startDate", label: "Start" }, { k: "endDate", label: "End" }, { k: "score", label: "Grade / CGPA" }] },
+    fields: [{ k: "institution", label: "Institution", wide: true }, { k: "studyType", label: "Degree" }, { k: "area", label: "Field" }, { k: "startDate", label: "Start", kind: "date" }, { k: "endDate", label: "End", kind: "date" }, { k: "score", label: "Grade / CGPA" }] },
   projects: { title: "Projects", head: "name", blank: { name: "", description: "", url: "", highlights: [], keywords: [] },
-    fields: [{ k: "name", label: "Name" }, { k: "url", label: "Link" }, { k: "description", label: "Description", kind: "area", wide: true }, { k: "highlights", label: "Highlights, one per line", kind: "list", wide: true }, { k: "keywords", label: "Keywords, one per line", kind: "list", wide: true }] },
+    fields: [{ k: "name", label: "Name" }, { k: "url", label: "Link", kind: "url" }, { k: "description", label: "Description", kind: "area", wide: true }, { k: "highlights", label: "Highlights, one per line", kind: "list", wide: true }, { k: "keywords", label: "Tools, one per line", kind: "list", wide: true }] },
   skills: { title: "Skills", head: "name", blank: { name: "", keywords: [] },
     fields: [{ k: "name", label: "Group (e.g. Data)" }, { k: "keywords", label: "Skills, one per line", kind: "list", wide: true }] },
   languages: { title: "Languages", head: "language", blank: { language: "", fluency: "" }, fields: [{ k: "language", label: "Language" }, { k: "fluency", label: "Fluency" }] },
   certificates: { title: "Certificates", head: "name", blank: { name: "", issuer: "", date: "", url: "" },
-    fields: [{ k: "name", label: "Name" }, { k: "issuer", label: "Issuer" }, { k: "date", label: "Date" }, { k: "url", label: "Link" }] },
+    fields: [{ k: "name", label: "Name" }, { k: "issuer", label: "Issuer" }, { k: "date", label: "Date", kind: "date" }, { k: "url", label: "Link", kind: "url" }] },
 };
-const TEMPLATES: Template[] = ["classic", "modern", "compact", "elegant"];
-const FONTS = ["Inter", "Georgia", "Roboto", "Source Serif"];
+// Mirrors unlockd/resume.py PRESETS: each design's own font and accent.
+const DESIGNS: { id: Template; name: string; hint: string; font: string; accent: string }[] = [
+  { id: "classic", name: "Classic", hint: "Centred serif, ruled headings", font: "Georgia", accent: "#1f3a5f" },
+  { id: "modern", name: "Modern", hint: "Colour band header", font: "Segoe UI", accent: "#1d4ed8" },
+  { id: "compact", name: "Compact", hint: "Dense, fits one page", font: "Arial", accent: "#0f766e" },
+  { id: "elegant", name: "Elegant", hint: "Light serif, centred", font: "Garamond", accent: "#7a2e3a" },
+];
+const FONTS = [
+  { value: "Georgia", label: "Georgia", hint: "Serif · classic" }, { value: "Garamond", label: "Garamond", hint: "Serif · refined" },
+  { value: "Times New Roman", label: "Times New Roman", hint: "Serif · formal" }, { value: "Arial", label: "Arial", hint: "Sans · neutral" },
+  { value: "Segoe UI", label: "Segoe UI", hint: "Sans · modern" }, { value: "Trebuchet MS", label: "Trebuchet MS", hint: "Sans · friendly" },
+];
+const ACCENTS = ["#1f3a5f", "#1d4ed8", "#0f766e", "#7a2e3a", "#5848e0", "#b45309", "#be185d", "#334155"];
 const SECTION_NAMES: Record<string, string> = { summary: "Summary", work: "Experience", projects: "Projects", education: "Education", skills: "Skills", languages: "Languages", certificates: "Certificates" };
+const DRAFT = "pip-cv-draft"; // unsaved edits survive a failed save or a reload (this tab only)
 
-function Input({ f, value, onChange, id }: { f: Field; value: unknown; onChange: (v: unknown) => void; id: string }) {
-  if (f.kind === "list") return <textarea id={id} className="textarea" style={{ minHeight: 88 }} value={((value as string[]) ?? []).join("\n")} onChange={(e) => onChange(e.target.value.split("\n"))} />;
-  if (f.kind === "area") return <textarea id={id} className="textarea" style={{ minHeight: 72 }} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
-  return <input id={id} className="input" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
+// ---- validation (inline, before export)
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PHONE = /^\+?[\d\s().-]+$/;
+const URL_RE = /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(:\d+)?(\/\S*)?$/i;
+const DATE_RE = /^(\d{4}(-\d{1,2})?|\d{1,2}\/\d{4}|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+\d{4}|present|current|now|ongoing|expected\s+.+)$/i;
+function validate(cv: Resume): Errors {
+  const e: Errors = {};
+  const b = cv.basics;
+  if (!b.name?.trim()) e["b-name"] = "Add your full name: it's the first thing a recruiter reads.";
+  if (!b.email?.trim()) e["b-email"] = "Add an email so recruiters can reach you.";
+  else if (!EMAIL.test(b.email.trim())) e["b-email"] = "That doesn't look like an email (name@example.com).";
+  const digits = (b.phone ?? "").replace(/\D/g, "").length;
+  if (b.phone?.trim() && (!PHONE.test(b.phone.trim()) || digits < 7 || digits > 15)) e["b-phone"] = "Use 7–15 digits with spaces, + or - (e.g. +60 12-345 6789).";
+  if (b.url?.trim() && !URL_RE.test(b.url.trim())) e["b-url"] = "Use a web address like aina.dev or https://aina.dev.";
+  for (const k of Object.keys(SPECS) as ListKey[]) {
+    ((cv as unknown as Record<string, Record<string, unknown>[]>)[k] ?? []).forEach((it, i) => {
+      for (const f of SPECS[k].fields) {
+        const v = String(it[f.k] ?? "").trim();
+        if (!v) continue;
+        if (f.kind === "date" && !DATE_RE.test(v)) e[`${k}-${i}-${f.k}`] = "Use a date like 2025, 2025-06, Jun 2025 or Present.";
+        if (f.kind === "url" && !URL_RE.test(v)) e[`${k}-${i}-${f.k}`] = "Use a web address like github.com/you/project.";
+      }
+      const head = String(it[SPECS[k].head] ?? "").trim();
+      if (!head && Object.values(it).some((v) => (Array.isArray(v) ? v.some((x) => String(x).trim()) : String(v ?? "").trim())))
+        e[`${k}-${i}-${SPECS[k].head}`] = "This entry needs a name.";
+    });
+  }
+  return e;
 }
 
-function ListEditor({ k, items, onChange }: { k: ListKey; items: Record<string, unknown>[]; onChange: (v: Record<string, unknown>[]) => void }) {
+function why(e: unknown): string {
+  if (e instanceof SessionExpiredError) return "Your session expired. Reload the page to start a fresh one.";
+  if (e instanceof NotReadyError) return "That part of Pip isn't switched on yet.";
+  if (e instanceof ApiError) return e.message;
+  if (e instanceof TypeError) return "Pip's server didn't answer. Check your connection and try again.";
+  return e instanceof Error && e.message ? e.message : "Something went wrong.";
+}
+
+const clean = (r: Resume): Resume => {
+  const trimList = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(String).map((s) => s.trim()).filter(Boolean) : v]));
+  const out = { ...r } as unknown as Record<string, unknown>;
+  for (const k of Object.keys(SPECS)) out[k] = ((r as unknown as Record<string, Record<string, unknown>[]>)[k] ?? []).map(trimList);
+  return out as unknown as Resume;
+};
+const readDraft = (): Resume | null => { try { const s = sessionStorage.getItem(DRAFT); return s ? JSON.parse(s) as Resume : null; } catch { return null; } };
+const writeDraft = (r: Resume | null) => { try { if (r) sessionStorage.setItem(DRAFT, JSON.stringify(r)); else sessionStorage.removeItem(DRAFT); } catch { /* storage full or blocked: the edit still lives in memory */ } };
+
+function Problem({ msg, onRetry }: { msg: string; onRetry?: () => void }) {
+  return (
+    <motion.div className="cv-alert" role="alert" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}>
+      <Icon name="alert" size={16} /><span>{msg}</span>
+      {onRetry && <Button size="sm" onClick={onRetry}><Icon name="reset" size={14} />Try again</Button>}
+    </motion.div>
+  );
+}
+
+function Input({ f, value, onChange, id, err }: { f: Field; value: unknown; onChange: (v: unknown) => void; id: string; err?: string }) {
+  const a = { id, "aria-invalid": err ? true : undefined, "aria-describedby": err ? `${id}-err` : undefined };
+  if (f.kind === "list") return <textarea {...a} className={`textarea${err ? " invalid" : ""}`} style={{ minHeight: 88 }} value={((value as string[]) ?? []).join("\n")} onChange={(e) => onChange(e.target.value.split("\n"))} />;
+  if (f.kind === "area") return <textarea {...a} className={`textarea${err ? " invalid" : ""}`} style={{ minHeight: 72 }} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
+  return <input {...a} className={`input${err ? " invalid" : ""}`} inputMode={f.kind === "url" ? "url" : undefined} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} />;
+}
+
+const FieldErr = ({ id, err }: { id: string; err?: string }) => err ? <p className="err" id={`${id}-err`}>{err}</p> : null;
+
+function ListEditor({ k, items, onChange, errs }: { k: ListKey; items: Record<string, unknown>[]; onChange: (v: Record<string, unknown>[]) => void; errs: Errors }) {
   const spec = SPECS[k];
+  const bad = items.some((_, i) => spec.fields.some((f) => errs[`${k}-${i}-${f.k}`]));
   const move = (i: number, d: number) => { const n = [...items]; const [x] = n.splice(i, 1); n.splice(i + d, 0, x); onChange(n); };
   return (
-    <details className="sec" open={k === "work" || k === "projects"}>
-      <summary>{spec.title} <span className="tiny" style={{ marginLeft: 8, marginRight: "auto" }}>{items.length}</span></summary>
+    <details className="sec" open={k === "work" || k === "projects" || bad}>
+      <summary>{spec.title} <span className="tiny" style={{ marginLeft: 8, marginRight: "auto" }}>{items.length}</span>{bad && <span className="pill warn" style={{ marginRight: 8 }}>Check</span>}</summary>
       <div className="stack">
         {items.map((it, i) => (
-          <motion.div key={i} className="item" layout transition={spring}>
+          <motion.div key={i} className="item" layout="position" transition={spring}>
             <div className="item-head">
               <b>{String(it[spec.head] || `New ${spec.title.toLowerCase().replace(/s$/, "")}`)}</b>
               <Button size="sm" icon variant="ghost" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}><Icon name="up" size={16} /></Button>
@@ -53,12 +127,16 @@ function ListEditor({ k, items, onChange }: { k: ListKey; items: Record<string, 
               <Button size="sm" icon variant="ghost" aria-label="Remove" onClick={() => onChange(items.filter((_, j) => j !== i))}><Icon name="trash" size={16} /></Button>
             </div>
             <div className="grid-2" style={{ gap: 8 }}>
-              {spec.fields.map((f) => (
-                <div className="field" key={f.k} style={f.wide ? { gridColumn: "1 / -1" } : undefined}>
-                  <label htmlFor={`${k}-${i}-${f.k}`} style={{ fontWeight: 500 }}>{f.label}</label>
-                  <Input id={`${k}-${i}-${f.k}`} f={f} value={it[f.k]} onChange={(v) => onChange(items.map((x, j) => j === i ? { ...x, [f.k]: v } : x))} />
-                </div>
-              ))}
+              {spec.fields.map((f) => {
+                const id = `${k}-${i}-${f.k}`;
+                return (
+                  <div className="field" key={f.k} style={f.wide ? { gridColumn: "1 / -1" } : undefined}>
+                    <label htmlFor={id} style={{ fontWeight: 500 }}>{f.label}</label>
+                    <Input id={id} f={f} err={errs[id]} value={it[f.k]} onChange={(v) => onChange(items.map((x, j) => j === i ? { ...x, [f.k]: v } : x))} />
+                    <FieldErr id={id} err={errs[id]} />
+                  </div>
+                );
+              })}
             </div>
           </motion.div>
         ))}
@@ -68,52 +146,142 @@ function ListEditor({ k, items, onChange }: { k: ListKey; items: Record<string, 
   );
 }
 
-const clean = (r: Resume): Resume => {
-  const trimList = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(String).map((s) => s.trim()).filter(Boolean) : v]));
-  const out = { ...r } as unknown as Record<string, unknown>;
-  for (const k of Object.keys(SPECS)) out[k] = ((r as unknown as Record<string, Record<string, unknown>[]>)[k] ?? []).map(trimList);
-  return out as unknown as Resume;
-};
+/** The live preview. The first version loads via srcdoc; later versions are swapped into the same document,
+ *  so the page never blanks, keeps its scroll position and just fades softly. Scripts stay blocked (sandbox). */
+function Paper({ html, updating }: { html: string; updating: boolean }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [first, setFirst] = useState("");
+  const latest = useRef("");
+  const shown = useRef("");
+  const reduce = useReducedMotion();
+  const fit = useCallback(() => {
+    const f = ref.current, doc = f?.contentDocument;
+    if (!f || !doc?.documentElement) return;
+    doc.documentElement.style.background = "transparent";
+    (doc.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(Math.min(1, f.clientWidth / 830));
+  }, []);
+  const patch = useCallback((h: string) => {
+    const doc = ref.current?.contentDocument;
+    if (!doc?.body || h === shown.current) return;
+    const next = new DOMParser().parseFromString(h, "text/html");
+    doc.head.replaceChildren(...Array.from(next.head.childNodes, (n) => doc.importNode(n, true)));
+    doc.body.replaceChildren(...Array.from(next.body.childNodes, (n) => doc.importNode(n, true)));
+    shown.current = h;
+    fit();
+    if (!reduce) doc.body.animate?.([{ opacity: 0.6 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
+  }, [fit, reduce]);
+  useEffect(() => {
+    latest.current = html;
+    if (!html) return;
+    if (!first) setFirst(html);
+    else if (ref.current?.contentDocument?.readyState === "complete") patch(html);
+  }, [html, first, patch]);
+  useEffect(() => {
+    const f = ref.current;
+    if (!f) return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(f);
+    return () => ro.disconnect();
+  }, [fit, first]);
+  return (
+    <div className="cv-paper">
+      {first ? (
+        <iframe ref={ref} srcDoc={first} sandbox="allow-same-origin" title="CV preview"
+          onLoad={() => { shown.current = first; fit(); if (latest.current !== first) patch(latest.current); }} />
+      ) : (
+        <div className="cv-paper-wait"><Working label="Drawing your CV…" /></div>
+      )}
+      <AnimatePresence>
+        {updating && first && (
+          <motion.span className="cv-paper-badge" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <Working label="Updating preview…" />
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+type Save = { s: "idle" | "saving" | "saved" | "error"; msg?: string };
+type Problemo = { what: "load" | "tailor" | "render" | "json" | "preview"; msg: string; retry?: () => void } | null;
 
 export function CvBuilder() {
-  const { state, act, notReady } = usePip();
+  const { state, notReady, go, setState } = usePip();
   const [cv, setCv] = useState<Resume | null>(state?.resume ?? null);
   const [missing, setMissing] = useState(false);
   const [ver, setVer] = useState(0);
-  const [saving, setSaving] = useState<"idle" | "saving" | "saved">("idle");
+  const [save, setSave] = useState<Save>({ s: "idle" });
   const [files, setFiles] = useState<RenderResult | null>(null);
   const [tailorJob, setTailorJob] = useState(state?.resume?.meta?.job_id ?? "");
-  const [busy, setBusy] = useState("");
-  const dirty = useRef(false);
+  const [busy, setBusy] = useState<"" | "tailor" | "render" | "json">("");
+  const [problem, setProblem] = useState<Problemo>(null);
+  const [note, setNote] = useState("");
+  const [showErrs, setShowErrs] = useState(false);
   const [html, setHtml] = useState("");
-  // The preview route needs X-Passcode, so fetch it and show it via srcdoc (sandboxed, no scripts).
+  const [previewing, setPreviewing] = useState(false);
+  const dirty = useRef(false);
+  const edits = useRef(0);
+  const cvRef = useRef(cv);
+  cvRef.current = cv;
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []); // set on every mount: dev remounts once
+
+  const tailorLabel = useCycle(["Saving your latest edits…", "Reading the job ad…", "Matching your experience to it…", "Rewriting bullets with its keywords…", "Checking nothing was invented…"], busy === "tailor", 2600);
+  const renderLabel = useCycle(["Laying out your pages…", "Embedding the fonts…", "Writing the Word version…", "Running the ATS check…"], busy === "render", 1400);
+
+  // Preview: fetched with X-Passcode and shown via srcdoc. A failed refresh keeps the last good preview.
   useEffect(() => {
     if (!cv) return;
     let live = true;
-    api.previewHtml().then((h) => { if (live) setHtml(h); }).catch(() => {});
+    setPreviewing(true);
+    api.previewHtml()
+      .then((h) => { if (live) { setHtml(h); setProblem((p) => (p?.what === "preview" ? null : p)); } })
+      .catch((e) => { if (live) setProblem({ what: "preview", msg: `The preview couldn't refresh: ${why(e)}`, retry: () => setVer((v) => v + 1) }); })
+      .finally(() => { if (live) setPreviewing(false); });
     return () => { live = false; };
   }, [ver, !!cv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
-    try { setCv(await api.resume()); setMissing(false); setVer((v) => v + 1); }
-    catch (e) { if (e instanceof NotReadyError) setMissing(true); }
+    setProblem(null);
+    try {
+      const r = await api.resume();
+      const draft = readDraft();
+      if (draft && JSON.stringify(clean(draft)) !== JSON.stringify(clean(r))) { setCv(draft); dirty.current = true; edits.current++; setNote("Pip restored edits that hadn't been saved yet."); }
+      else { writeDraft(null); setCv(r); }
+      setMissing(false); setVer((v) => v + 1);
+    } catch (e) {
+      if (e instanceof NotReadyError) setMissing(true);
+      else setProblem({ what: "load", msg: `Couldn't load your CV. ${why(e)}`, retry: () => void load() });
+    }
   }, []);
-  useEffect(() => { if (!cv) void load(); }, [cv, load]);
+  useEffect(() => { if (!cv) void load(); else { const d = readDraft(); if (d) { setCv(d); dirty.current = true; edits.current++; } } }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Debounced save → preview refresh.
+  const saveNow = useCallback(async (): Promise<boolean> => {
+    const r = cvRef.current;
+    if (!r || !dirty.current) return true;
+    const n = edits.current;
+    setSave({ s: "saving" });
+    try {
+      await api.saveResume(clean(r));
+      if (edits.current === n) { dirty.current = false; writeDraft(null); }
+      if (alive.current) { setSave({ s: "saved" }); setVer((v) => v + 1); }
+      return true;
+    } catch (e) {
+      if (alive.current) setSave({ s: "error", msg: why(e) }); // the edits stay on screen and in the tab's draft
+      return false;
+    }
+  }, []);
+
+  // Debounced auto-save → preview refresh. Every edit is also kept as a draft first, so nothing is lost.
   useEffect(() => {
     if (!cv || !dirty.current) return;
-    setSaving("saving");
-    const t = setTimeout(async () => {
-      const r = await act(() => api.saveResume(clean(cv)), { quiet: true });
-      dirty.current = false;
-      setSaving(r === undefined ? "idle" : "saved");
-      setVer((v) => v + 1);
-    }, 800);
+    writeDraft(cv);
+    setSave({ s: "saving" });
+    const t = setTimeout(() => void saveNow(), 700);
     return () => clearTimeout(t);
-  }, [cv, act]);
+  }, [cv, saveNow]);
 
-  const edit = (fn: (r: Resume) => Resume) => { dirty.current = true; setCv((r) => (r ? fn(r) : r)); };
+  const edit = (fn: (r: Resume) => Resume) => { dirty.current = true; edits.current++; setCv((r) => (r ? fn(r) : r)); };
   const meta = cv?.meta;
   const setMeta = (m: Partial<Resume["meta"]>) => edit((r) => ({ ...r, meta: { ...r.meta, ...m } }));
   const jobs = (state?.jobs ?? []).filter((j) => state?.selected.includes(j.id));
@@ -121,35 +289,103 @@ export function CvBuilder() {
   if (missing || notReady.has("/api/v2/resume")) {
     return (
       <div className="stack-lg">
-        <StageHead eyebrow="Step 6 · CV" title="Your CV, made to be read" art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><PaperPreview template="modern" width={110} /></div>} />
+        <StageHead eyebrow="Step 6 · CV" title="Your CV, made to be read" art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><PaperPreview template="modern" accent="#1d4ed8" width={110} /></div>} />
         <ComingOnline what="The CV builder"><Button onClick={load}>Try again</Button></ComingOnline>
       </div>
     );
   }
-  if (!cv || !meta) return <div className="soon" role="status"><span className="spin" />Loading your CV…</div>;
+  if (!cv || !meta) {
+    return (
+      <div className="card stack" style={{ placeItems: "center", padding: 48 }}>
+        {problem?.what === "load" ? <Problem msg={problem.msg} onRetry={problem.retry} /> : <Working label="Loading your CV…" />}
+      </div>
+    );
+  }
+
+  const errs = validate(cv);
+  // Format errors show as you type; "missing" errors only once you try to make the files.
+  const valueOf = (id: string) => { const [k, i, f] = id.split("-"); return k === "b" ? (cv.basics as unknown as Record<string, unknown>)[i] : ((cv as unknown as Record<string, Record<string, unknown>[]>)[k]?.[+i]?.[f]); };
+  const shownErrs: Errors = showErrs ? errs : Object.fromEntries(Object.entries(errs).filter(([id]) => String(valueOf(id) ?? "").trim()));
+  const errCount = Object.keys(errs).length;
+
+  const pickDesign = (d: (typeof DESIGNS)[number]) => {
+    const old = DESIGNS.find((x) => x.id === meta.template);
+    // Bring the design's own font and colour along, unless the user already chose their own.
+    setMeta({ template: d.id, ...(!old || meta.font === old.font ? { font: d.font } : {}), ...(!old || meta.accent.toLowerCase() === old.accent ? { accent: d.accent } : {}) });
+  };
 
   const tailor = async () => {
-    if (!tailorJob) return;
-    setBusy("tailor");
-    const r = await act(() => api.tailor(tailorJob));
-    setBusy("");
-    if (r !== undefined) await load();
+    if (!tailorJob || busy) return;
+    setBusy("tailor"); setProblem(null); setNote("");
+    try {
+      if (!(await saveNow())) throw new Error("Your latest edits couldn't be saved, so Pip didn't tailor yet. Try saving again first.");
+      const before = (await api.state()).steps.length;
+      await api.tailor(tailorJob);
+      const t0 = Date.now();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!alive.current) return;
+        const s = await api.state();
+        const last = s.steps[s.steps.length - 1];
+        if (!s.busy && s.steps.length > before && last?.state !== "running") {
+          setState(s);
+          if (last?.state === "error") throw new Error(`Tailoring stopped: ${last.summary || "the AI didn't answer"}.`);
+          setNote(last?.summary ? `${last.summary}.` : "Tailored.");
+          break;
+        }
+        if (Date.now() - t0 > 150_000) throw new Error("Tailoring is taking unusually long. Your CV is unchanged; try again in a minute.");
+      }
+      const r = await api.resume();
+      writeDraft(null); dirty.current = false;
+      setCv(r); setFiles(null); setVer((v) => v + 1);
+    } catch (e) {
+      if (alive.current) setProblem({ what: "tailor", msg: why(e), retry: () => void tailor() });
+    } finally {
+      if (alive.current) setBusy("");
+    }
   };
+
   const render = async () => {
-    setBusy("render");
-    const r = await act(() => api.render());
-    setBusy("");
-    if (r) setFiles(r);
+    if (busy) return;
+    if (errCount) {
+      setShowErrs(true);
+      setProblem({ what: "render", msg: `Fix ${errCount} highlighted field${errCount > 1 ? "s" : ""} first, so the PDF is right.` });
+      const id = Object.keys(errs)[0];
+      setTimeout(() => { const el = document.getElementById(id); el?.closest("details")?.setAttribute("open", ""); el?.focus(); el?.scrollIntoView({ block: "center", behavior: "smooth" }); }, 50);
+      return;
+    }
+    setBusy("render"); setProblem(null);
+    try {
+      if (!(await saveNow())) throw new Error("Your latest edits couldn't be saved, so the files would be out of date. Try again.");
+      const r = await api.render();
+      const s = asState(r);
+      if (s) setState(s);
+      if (!r?.pdf) throw new Error("The files didn't come back. Try again.");
+      setFiles(r);
+    } catch (e) {
+      if (alive.current) setProblem({ what: "render", msg: `Couldn't make your files. ${why(e)}`, retry: () => void render() });
+    } finally {
+      if (alive.current) setBusy("");
+    }
   };
+
   const exportJson = async () => {
-    const b = await act(() => api.jsonResume());
-    if (!b) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(b); a.download = "resume.json"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    if (busy) return;
+    setBusy("json"); setProblem(null);
+    try {
+      await saveNow();
+      const b = await api.jsonResume();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b); a.download = "resume.json"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    } catch (e) {
+      setProblem({ what: "json", msg: `Couldn't download the JSON Resume. ${why(e)}`, retry: () => void exportJson() });
+    } finally { setBusy(""); }
   };
+
   const ats = files?.ats != null ? (typeof files.ats === "number" ? files.ats : files.ats.score) : meta.ats;
   const sections = meta.sections?.length ? meta.sections : ["summary", "work", "projects", "education", "skills"];
+  const design = DESIGNS.find((d) => d.id === meta.template) ?? DESIGNS[0];
 
   return (
     <div className="stack-lg">
@@ -158,24 +394,44 @@ export function CvBuilder() {
         art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><PaperPreview template={meta.template} accent={meta.accent} width={110} /></div>} />
       <div className="cv-grid">
         <div className="stack">
+          {jobs.length > 0 && (
+            <section className="card stack" aria-labelledby="tailor-h">
+              <h2 id="tailor-h" className="card-title">Tailor to a job</h2>
+              <p className="small" style={{ margin: 0 }}>Pip reorders and rewords your real experience around the job&apos;s keywords. Nothing new is invented.</p>
+              <div className="row tight">
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <Select label="Job to tailor to" placeholder="Choose a job…" value={tailorJob} onChange={setTailorJob} disabled={busy === "tailor"}
+                    options={jobs.map((j) => ({ value: j.id, label: j.title, hint: j.company }))} />
+                </div>
+                <Button onClick={tailor} disabled={!tailorJob || !!busy}><Icon name="sparkle" />Tailor</Button>
+              </div>
+              {busy === "tailor" && <Working label={tailorLabel} />}
+            </section>
+          )}
+
           <section className="card stack" aria-labelledby="design-h">
             <h2 id="design-h" className="card-title">Design</h2>
-            <div className="tpl-grid" role="group" aria-label="Template">
-              {TEMPLATES.map((t) => (
-                <motion.button type="button" key={t} className="tpl" aria-pressed={meta.template === t} onClick={() => setMeta({ template: t })} whileTap={{ scale: 0.97 }}>
-                  <PaperPreview template={t} accent={meta.accent} width="100%" />{t}
+            <div className="tpl-grid" role="group" aria-label="CV design">
+              {DESIGNS.map((d) => (
+                <motion.button type="button" key={d.id} className="tpl cv-tpl" aria-pressed={meta.template === d.id}
+                  onClick={() => pickDesign(d)} whileTap={{ scale: 0.97 }}>
+                  <PaperPreview template={d.id} accent={meta.template === d.id ? meta.accent : d.accent} width="100%" />
+                  <span>{d.name}<small>{d.hint}</small></span>
                 </motion.button>
               ))}
             </div>
+            <div className="field"><span className="label">Accent colour</span>
+              <Swatches label="Accent colour" value={meta.accent} colors={ACCENTS} onChange={(v) => setMeta({ accent: v })} /></div>
             <div className="grid-2" style={{ gap: 12 }}>
-              <div className="field"><label htmlFor="acc">Accent colour</label>
-                <div className="row tight"><input id="acc" type="color" value={meta.accent} onChange={(e) => setMeta({ accent: e.target.value })} style={{ width: 44, height: 44, border: 0, background: "none", padding: 0, cursor: "pointer" }} /><span className="small num">{meta.accent}</span></div></div>
-              <div className="field"><label htmlFor="font">Font</label>
-                <select id="font" className="select" value={meta.font} onChange={(e) => setMeta({ font: e.target.value })}>{FONTS.map((f) => <option key={f}>{f}</option>)}</select></div>
-              <div className="field"><label htmlFor="size">Text size: <span className="num">{meta.size} pt</span></label>
-                <input id="size" type="range" min={9} max={12} step={0.5} value={meta.size} onChange={(e) => setMeta({ size: +e.target.value })} /></div>
-              <div className="field"><label htmlFor="spc">Spacing: <span className="num">{meta.spacing.toFixed(2)}×</span></label>
-                <input id="spc" type="range" min={0.8} max={1.4} step={0.05} value={meta.spacing} onChange={(e) => setMeta({ spacing: +e.target.value })} /></div>
+              <div className="field"><span className="label">Font</span>
+                <Select label="Font" value={FONTS.some((f) => f.value === meta.font) ? meta.font : ""} placeholder={meta.font} onChange={(v) => setMeta({ font: v })} options={FONTS} /></div>
+              <div className="field"><span className="label">{design.name} uses <b>{design.font}</b> by default</span>
+                <Button size="sm" variant="ghost" onClick={() => setMeta({ font: design.font, accent: design.accent })} disabled={meta.font === design.font && meta.accent.toLowerCase() === design.accent}>
+                  <Icon name="reset" size={14} />Reset font and colour</Button></div>
+              <div className="field"><span className="label">Text size <span className="opt num">{meta.size} pt</span></span>
+                <Slider label="Text size" min={9} max={12} step={0.5} value={meta.size} format={(v) => `${v} points`} onChange={(v) => setMeta({ size: v })} /></div>
+              <div className="field"><span className="label">Spacing <span className="opt num">{meta.spacing.toFixed(2)}×</span></span>
+                <Slider label="Spacing" min={0.8} max={1.4} step={0.05} value={meta.spacing} format={(v) => `${v.toFixed(2)} times`} onChange={(v) => setMeta({ spacing: Math.round(v * 100) / 100 })} /></div>
             </div>
             <div className="field">
               <span className="label">Section order <span className="opt">drag, or use the arrows</span></span>
@@ -184,8 +440,8 @@ export function CvBuilder() {
                   <Reorder.Item key={s} value={s} className="item" style={{ gridTemplateColumns: "1fr", cursor: "grab", padding: "4px 4px 4px 12px" }}>
                     <div className="item-head">
                       <b style={{ fontWeight: 550 }}>⋮⋮ {SECTION_NAMES[s] ?? s}</b>
-                      <Button size="sm" icon variant="ghost" aria-label={`Move ${s} up`} disabled={i === 0} onClick={() => { const n = [...sections]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; setMeta({ sections: n }); }}><Icon name="up" size={16} /></Button>
-                      <Button size="sm" icon variant="ghost" aria-label={`Move ${s} down`} disabled={i === sections.length - 1} onClick={() => { const n = [...sections]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; setMeta({ sections: n }); }}><Icon name="down" size={16} /></Button>
+                      <Button size="sm" icon variant="ghost" aria-label={`Move ${SECTION_NAMES[s] ?? s} up`} disabled={i === 0} onClick={() => { const n = [...sections]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; setMeta({ sections: n }); }}><Icon name="up" size={16} /></Button>
+                      <Button size="sm" icon variant="ghost" aria-label={`Move ${SECTION_NAMES[s] ?? s} down`} disabled={i === sections.length - 1} onClick={() => { const n = [...sections]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; setMeta({ sections: n }); }}><Icon name="down" size={16} /></Button>
                     </div>
                   </Reorder.Item>
                 ))}
@@ -196,47 +452,56 @@ export function CvBuilder() {
           <section className="card stack" aria-labelledby="basics-h">
             <h2 id="basics-h" className="card-title">Basics</h2>
             <div className="grid-2" style={{ gap: 12 }}>
-              {(["name", "label", "email", "phone", "url"] as const).map((k) => (
-                <div className="field" key={k}><label htmlFor={`b-${k}`}>{{ name: "Full name", label: "Headline", email: "Email", phone: "Phone", url: "Website" }[k]}</label>
-                  <input id={`b-${k}`} className="input" value={cv.basics[k] ?? ""} onChange={(e) => edit((r) => ({ ...r, basics: { ...r.basics, [k]: e.target.value } }))} /></div>
-              ))}
+              {(["name", "label", "email", "phone", "url"] as const).map((k) => {
+                const id = `b-${k}`;
+                return (
+                  <div className="field" key={k}><label htmlFor={id}>{{ name: "Full name", label: "Headline", email: "Email", phone: "Phone", url: "Website" }[k]}{(k === "name" || k === "email") && <span className="opt"> required</span>}</label>
+                    <input id={id} className={`input${shownErrs[id] ? " invalid" : ""}`} aria-invalid={shownErrs[id] ? true : undefined} aria-describedby={shownErrs[id] ? `${id}-err` : undefined}
+                      type={k === "email" ? "email" : k === "phone" ? "tel" : "text"} inputMode={k === "url" ? "url" : undefined} autoComplete={{ name: "name", label: "organization-title", email: "email", phone: "tel", url: "url" }[k]}
+                      value={cv.basics[k] ?? ""} onChange={(e) => edit((r) => ({ ...r, basics: { ...r.basics, [k]: e.target.value } }))} />
+                    <FieldErr id={id} err={shownErrs[id]} /></div>
+                );
+              })}
               <div className="field"><label htmlFor="b-city">City</label>
-                <input id="b-city" className="input" value={cv.basics.location?.city ?? ""} onChange={(e) => edit((r) => ({ ...r, basics: { ...r.basics, location: { ...r.basics.location, city: e.target.value } } }))} /></div>
+                <input id="b-city" className="input" autoComplete="address-level2" value={cv.basics.location?.city ?? ""} onChange={(e) => edit((r) => ({ ...r, basics: { ...r.basics, location: { ...r.basics.location, city: e.target.value } } }))} /></div>
               <div className="field" style={{ gridColumn: "1 / -1" }}><label htmlFor="b-sum">Summary</label>
                 <textarea id="b-sum" className="textarea" value={cv.basics.summary ?? ""} onChange={(e) => edit((r) => ({ ...r, basics: { ...r.basics, summary: e.target.value } }))} /></div>
             </div>
             {(Object.keys(SPECS) as ListKey[]).map((k) => (
-              <ListEditor key={k} k={k} items={((cv as unknown as Record<string, Record<string, unknown>[]>)[k]) ?? []} onChange={(v) => edit((r) => ({ ...r, [k]: v }))} />
+              <ListEditor key={k} k={k} errs={shownErrs} items={((cv as unknown as Record<string, Record<string, unknown>[]>)[k]) ?? []} onChange={(v) => edit((r) => ({ ...r, [k]: v }))} />
             ))}
+          </section>
+
+          <section className="card stack" aria-labelledby="json-h">
+            <h2 id="json-h" className="card-title">Take it elsewhere</h2>
+            <p className="small" style={{ margin: 0 }}>A JSON Resume file works with any résumé tool that imports the open jsonresume.org format.</p>
+            <div className="row">
+              <Button onClick={exportJson} disabled={!!busy}>{busy === "json" ? <Working label="Preparing the file…" /> : <><Icon name="download" />Download JSON Resume</>}</Button>
+            </div>
           </section>
         </div>
 
-        <div className="preview stack">
-          <div className="row spread">
-            <span className="small" aria-live="polite">{saving === "saving" ? "Saving…" : saving === "saved" ? "Saved" : " "}</span>
-            {ats != null && <span className="pill have num">ATS score {ats}</span>}
+        <div className="preview cv-side">
+          <div className="row spread cv-status">
+            <span className="small" aria-live="polite">
+              {save.s === "saving" ? <Working label="Saving…" /> : save.s === "saved" ? <span className="cv-saved"><Icon name="check" size={14} />Saved</span> : save.s === "error" ? <span className="err">Not saved yet</span> : " "}
+            </span>
+            {ats != null && <span className={`pill ${ats >= 85 ? "have" : ats >= 70 ? "miss" : "warn"} num`} title="How well an applicant tracking system can read the PDF">ATS score {ats}</span>}
           </div>
-          <iframe className="frame" srcDoc={html} sandbox="" title="CV preview" style={{ aspectRatio: "1 / 1.414", height: "auto", minHeight: 480, opacity: html ? 1 : 0.4, transition: "opacity .2s" }} />
-          <section className="card stack" aria-labelledby="out-h">
-            <h2 id="out-h" className="card-title">Tailor and export</h2>
-            {jobs.length > 0 && (
-              <div className="row tight">
-                <select className="select" style={{ flex: 1, minWidth: 180 }} aria-label="Tailor to job" value={tailorJob} onChange={(e) => setTailorJob(e.target.value)}>
-                  <option value="">Tailor to a job…</option>{jobs.map((j) => <option key={j.id} value={j.id}>{j.title} · {j.company}</option>)}
-                </select>
-                <Button onClick={tailor} disabled={!tailorJob || !!busy}>{busy === "tailor" ? <span className="spin" aria-hidden /> : <Icon name="sparkle" />}Tailor</Button>
-              </div>
-            )}
-            <div className="row">
-              <Button variant="primary" onClick={render} disabled={!!busy}>{busy === "render" ? <span className="spin" aria-hidden /> : <Icon name="download" />}Make PDF + Word</Button>
-              {files?.pdf && <a className="btn" href={fileUrl(files.pdf)} download><Icon name="file" />PDF</a>}
-              {files?.docx && <a className="btn" href={fileUrl(files.docx)} download><Icon name="file" />DOCX</a>}
-            </div>
-            <hr className="divider" style={{ margin: 0 }} />
-            <div className="row"><Button onClick={exportJson}><Icon name="download" />Export JSON Resume</Button>
-              <a href="https://rxresu.me" target="_blank" rel="noreferrer" className="small">Open Reactive Resume <Icon name="ext" size={12} className="inline" /></a></div>
-            <p className="tiny">Want more designs? In Reactive Resume (free, open source) choose Import → JSON Resume and pick the file you exported.</p>
-          </section>
+          <AnimatePresence>
+            {save.s === "error" && <Problem key="save" msg={`Your last edits aren't saved yet: ${save.msg} They're kept in this tab.`} onRetry={() => void saveNow()} />}
+            {problem && problem.what !== "load" && <Problem key={problem.what} msg={problem.msg} onRetry={problem.retry} />}
+            {note && !problem && busy !== "tailor" && <motion.p key="note" className="small cv-note" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><Icon name="check" size={14} />{note}</motion.p>}
+          </AnimatePresence>
+          <Paper html={html} updating={previewing && !!html} />
+          <div className="cv-actions">
+            {busy === "render" ? <span className="btn cv-wait"><Working label={renderLabel} /></span>
+              : <Button variant={files ? "default" : "primary"} onClick={render} disabled={!!busy}><Icon name="file" />{files ? "Remake PDF + Word" : "Make PDF + Word"}</Button>}
+            {files?.pdf && <a className="btn" href={fileUrl(files.pdf)} download><Icon name="download" />PDF</a>}
+            {files?.docx && <a className="btn" href={fileUrl(files.docx)} download><Icon name="download" />Word</a>}
+            <Button variant={files ? "primary" : "default"} className="cv-next" onClick={() => go("interview")} disabled={busy === "tailor"}>Continue to interview<Icon name="arrow" /></Button>
+          </div>
+          {files?.xray?.issues && files.xray.issues.length > 0 && <p className="tiny" style={{ margin: 0 }}>ATS notes: {files.xray.issues.join(" ")}</p>}
         </div>
       </div>
     </div>

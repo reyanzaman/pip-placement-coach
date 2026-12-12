@@ -36,9 +36,14 @@ export interface Decision {
   drivers: { label: string; gain: number }[];
   gaps: { skill: string; importance: "critical" | "high" | "preferred" }[];
   prep_days: number;
+  /** Strict flag from chance.py: far more experience than asked and core skills proven. */
+  overqualified?: boolean;
+  /** Always at least one concrete improvement (computed in code). */
+  next_step?: string;
 }
 export interface Analysis {
-  radar: { skill: string; key?: string; you: number; need: number }[];
+  /** you / need are 0..1: you = evidence strength, need = importance across the selected jobs. */
+  radar: { skill: string; key?: string; you: number; need: number; tier?: number; basis?: string }[];
   summary: { jobs: number; avg_now: number; avg_prepared: number; gaps: number; prep_days: number };
   experience: { months: number; needed_months?: number; entries?: number };
   strengths: string[];
@@ -52,6 +57,9 @@ export interface Course {
   job_id?: string; status: "idle" | "queued" | "running" | "succeeded" | "failed"; progress: number;
   message?: string; url?: string; embed_url?: string; scenes?: number; checkpoints: Record<string, number>;
   source?: string; slides?: Slide[];
+  /** connect → outline → scenes (OpenMAIC) or slides (Pip fallback) → ready; total = scenes planned. */
+  phase?: "connect" | "outline" | "scenes" | "slides" | "ready" | ""; total?: number;
+  notice?: string; cast?: Partial<Record<"maya" | "arif" | "lin" | "sam", string>>;
 }
 
 export interface Slide { skill: string; title: string; bullets: string[]; narration: string }
@@ -61,6 +69,7 @@ export interface Project {
   steps: { title: string; detail: string }[];
   status: "todo" | "building" | "done" | "published";
   repo_url: string; pages_url: string; cv_line: string; for_jobs?: string[]; note?: string;
+  kind?: "gap" | "showcase"; error?: string;
 }
 
 export interface ResumeItemWork { name: string; position: string; startDate: string; endDate: string; highlights: string[] }
@@ -88,6 +97,7 @@ export interface Application {
   answers: { field: string; value: string }[];
   files: { pdf?: string; docx?: string; letter_pdf?: string };
   screens: string[]; log: string[]; error: string;
+  phase?: "launch" | "open" | "find" | "fill" | "approval" | "";
 }
 
 export interface PipState {
@@ -107,18 +117,24 @@ export interface Prefs {
 
 export interface QuizQuestion { q: string; kind: "mcq" | "short"; options?: string[] }
 export interface CheckpointResult { score: number; feedback: { q: string; correct: boolean; note: string; score?: number }[] }
-export interface RenderResult { pdf: string; docx: string; ats?: number | { score?: number } }
+export interface RenderResult { pdf: string; docx: string; ats?: number | { score?: number }; xray?: { issues: string[] } }
 
 // Competitive interview (unlockd/arena.py)
-export interface ArenaCandidate { key: string; name: string; you?: boolean; background?: string; months?: number; skills?: string[]; style?: string; voice?: string }
+export interface ArenaCandidate { key: string; name: string; you?: boolean; background?: string; months?: number; skills?: string[]; style?: string; voice?: string; gender?: "m" | "f"; persona?: { vibe: string; traits: string } }
 export interface ArenaQuestion { kind: "behavioural" | "technical" | "situational" | "why"; text: string }
 export interface ArenaDelivery { spoken: boolean; words: number; fillers: number; wpm: number; pace: string }
-export interface ArenaRound { q: ArenaQuestion; answers: Record<string, string>; delivery?: ArenaDelivery }
-export interface ArenaBoardRow { key: string; name: string; you: boolean; total: number; criteria: { key: string; label: string; score: number }[]; strength: string; weakness: string }
+export interface ArenaExchange { q: string; a: string }
+export interface ArenaRound {
+  q: ArenaQuestion; answers: Record<string, string>; delivery?: ArenaDelivery;
+  probes?: Record<string, ArenaExchange>; asks?: (ArenaExchange & { to: string })[];
+  challenge?: { from: string; q: string; a: string | null; status: "running" | "ready" | "error" };
+}
+export interface ArenaBoardRow { key: string; name: string; you: boolean; total: number; criteria: { key: string; label: string; score: number }[]; strength: string; weakness: string; notes?: string[]; tips?: string[] }
 export interface ArenaResult { winner: string; you_won: boolean; rank: number; market_note: string; board: ArenaBoardRow[]; why: { vs: string; you: boolean; margin: number; edges: string[] }[] }
 export interface Arena {
   job_id: string; title: string; company: string; where: string; year: string;
-  interviewer: { name: string; title: string; style: string; voice: string };
+  interviewer: { name: string; title: string; style: string; voice: string; gender?: "m" | "f" };
   candidates: ArenaCandidate[]; questions: ArenaQuestion[]; turn: number;
   status: "answering" | "judging" | "done"; rounds: ArenaRound[]; result: ArenaResult | null;
+  est_minutes?: number; asks_left?: number; probes_left?: number;
 }

@@ -67,7 +67,7 @@ The judges use a different laptop somewhere else, so everything runs on the owne
 - **Quick tunnels** need no account, but the URL changes on each restart. A named tunnel with a fixed hostname needs a Cloudflare account and a domain. That is optional; the owner chooses.
 - **The passcode stays mandatory** whenever a tunnel is open.
 - **The Playwright auto-fill runs on the laptop.** The judges watch it through screenshots streamed into the Apply panel and press Approve or Submit from their machine.
-- **Fallback:** the existing Render deployment (v1) stays up as a backup link, plus the recorded video.
+- **Fallback:** the recorded video. (The Render v1 deployment was removed on 12 Dec 2026.)
 - **Vercel + Neon** remain possible later. Nothing in the design depends on the laptop except where it runs.
 
 ## 3. Job search (global)

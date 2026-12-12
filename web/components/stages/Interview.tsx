@@ -1,16 +1,18 @@
 "use client";
+import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import { spring } from "@/lib/motion";
 import { usePip } from "@/lib/store";
 import { listen, speechSupported, stopSpeaking } from "@/lib/voice";
 import { Readiness, Waveform } from "../graphics/Waveform";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { Segmented } from "../ui/Segmented";
 import { StageHead } from "../ui/StageHead";
 import { ArenaPanel } from "./Arena";
 import { Logo } from "./Jobs";
 
 type Mode = "regular" | "competitive";
+const MODES: { value: Mode; label: string; rec?: boolean }[] = [{ value: "competitive", label: "Competitive interview", rec: true }, { value: "regular", label: "Regular interview" }];
 
 function Regular({ jobId }: { jobId: string }) {
   const { state, ask, setMood } = usePip();
@@ -35,10 +37,10 @@ function Regular({ jobId }: { jobId: string }) {
       <div className="grid-2" style={{ alignItems: "center", gap: 24 }}>
         <div className="stack">
           <h3 className="h3">Mock interview with Pip</h3>
-          <p className="sub" style={{ fontSize: "var(--t-15)" }}>Pip plays the interviewer for {job ? `${job.title} at ${job.company}` : "this job"}, asks one question at a time, and gives feedback on each answer. Answer out loud or type in the chat.</p>
+          <p className="sub" style={{ fontSize: "var(--t-15)" }}>A strict interviewer for {job ? `${job.title} at ${job.company}` : "this job"} asks five questions, one at a time, presses you on vague answers, and scores each one. Answer out loud or type in the chat.</p>
           <div className="row">
-            <Button variant="primary" size="lg" onClick={() => ask(`Run a mock interview for job ${jobId}`, { voice: true })}><Icon name="play" />Start mock interview</Button>
-            {speechSupported() && <Button size="lg" variant={listening ? "danger" : "default"} onClick={mic} aria-pressed={listening}><Icon name="mic" />{listening ? "Stop" : "Answer by voice"}</Button>}
+            <Button variant="primary" size="lg" onClick={() => ask(job ? `Run a mock interview for ${job.title} at ${job.company}` : "Run a mock interview for my top job", { voice: true })}><Icon name="play" />Start mock interview</Button>
+            {speechSupported() && <Button size="lg" variant={listening ? "danger" : "default"} onClick={mic} aria-pressed={listening}><Icon name="mic" />{listening ? "Stop" : "Answer by voice"}{!listening && <span className="rec-badge">Recommended</span>}</Button>}
           </div>
           <p className="small" aria-live="polite">{heard || (speechSupported() ? "Voice works in Chrome and Edge. Pip's replies are spoken aloud." : "Voice input needs Chrome or Edge; typing works everywhere.")}</p>
         </div>
@@ -57,11 +59,11 @@ export function Interview() {
   const ids = state?.selected?.length ? state.selected : Object.keys(state?.plan ?? {});
   const jobs = (state?.jobs ?? []).filter((j) => ids.includes(j.id));
   const [jobId, setJobId] = useState(state?.arena?.job_id && ids.includes(state.arena.job_id) ? state.arena.job_id : jobs[0]?.id ?? "");
-  const [mode, setMode] = useState<Mode>(state?.arena ? "competitive" : "regular");
+  const [mode, setMode] = useState<Mode>("competitive");
   return (
     <div className="stack-lg">
       <StageHead eyebrow="Step 7 · Interview" title="Practise until it's easy"
-        lead="A calm one-to-one with Pip, or a competitive panel against three AI rivals. Both use your real jobs."
+        lead="A competitive panel against three AI rivals, or a one-to-one with a strict interviewer. Both use your real jobs."
         art={<div style={{ display: "grid", placeItems: "center", height: "100%" }}><Waveform active bars={18} /></div>} />
       {!jobs.length ? (
         <div className="soon"><p className="h4">Pick some jobs first</p><p className="small">Interviews are tailored to the jobs you selected on the board.</p></div>
@@ -77,8 +79,14 @@ export function Interview() {
               ))}
             </div>
           </div>
-          <Segmented<Mode> label="Interview mode" value={mode} onChange={setMode}
-            options={[{ value: "regular", label: "Regular interview" }, { value: "competitive", label: "Competitive interview" }]} />
+          <div className="seg" role="group" aria-label="Interview mode">
+            {MODES.map((o) => (
+              <button key={o.value} type="button" aria-pressed={mode === o.value} onClick={() => setMode(o.value)}>
+                {mode === o.value && <motion.span layoutId="seg-interview-mode" className="seg-pill" transition={spring} />}
+                <span>{o.label}{o.rec && <span className="rec-badge">Recommended</span>}</span>
+              </button>
+            ))}
+          </div>
           {mode === "regular" ? <Regular jobId={jobId} /> : <ArenaPanel key={jobId} jobId={jobId} />}
         </>
       )}

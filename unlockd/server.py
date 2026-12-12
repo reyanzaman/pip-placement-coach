@@ -18,22 +18,9 @@ app = FastAPI(title="Unlockd")
 STATIC = Path(__file__).parent / "static"
 UPLOADS = agent.OUT.parent / "uploads"
 PASSCODE = os.getenv("DEMO_PASSCODE", "")
-if (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("PIP_PUBLIC")) and not PASSCODE:  # fail closed: never host an open app that spends the owner's tokens
+if os.getenv("PIP_PUBLIC") and not PASSCODE:  # fail closed: never host an open app that spends the owner's tokens
     raise RuntimeError("DEMO_PASSCODE must be set on the hosted app")
 ALLOWED = {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
-
-
-def _keep_awake(url: str):
-    # Render's free plan sleeps after 15 idle minutes; a request through the public URL every 10 min keeps it up
-    import time, urllib.request
-    while True:
-        time.sleep(600)
-        try: urllib.request.urlopen(url, timeout=30).close()
-        except Exception as e: print("keep-awake ping failed:", e)
-
-
-if os.getenv("RENDER_EXTERNAL_URL"):  # set by Render only, so local runs don't ping
-    threading.Thread(target=_keep_awake, args=(os.environ["RENDER_EXTERNAL_URL"] + "/healthz",), daemon=True).start()
 
 
 @app.get("/healthz")

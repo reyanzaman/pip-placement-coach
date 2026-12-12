@@ -82,9 +82,15 @@ def quiz(b: Quiz, x_passcode: str | None = Header(None)):
     skill = _skill(b.skill)
     msgs = [{"role": "system", "content": QUIZ_PROMPT}, {"role": "user", "content": f"Skill: {agent._untrusted(skill, 60)}"}]
     try:
-        qs = clean_quiz(llm.chat(msgs, S["id"], as_json=True))
-    except ValueError:
-        qs = clean_quiz(llm.chat(msgs, S["id"], as_json=True))  # one retry on a malformed quiz
+        try:
+            qs = clean_quiz(llm.chat(msgs, S["id"], as_json=True))
+        except ValueError:
+            qs = clean_quiz(llm.chat(msgs, S["id"], as_json=True))  # one retry on a malformed quiz
+    except llm.BudgetExceeded as ex:
+        raise HTTPException(402, str(ex))
+    except Exception as ex:
+        print("[quiz] failed:", type(ex).__name__, str(ex)[:160], flush=True)
+        raise HTTPException(503, f"Pip couldn't write the {skill} quiz just now (the AI was slow or busy). Try again.")
     S["v2"].setdefault("quiz", {})[skill.lower()] = qs  # answer keys stay on the server
     return {**state(S), "questions": [{k: v for k, v in q.items() if k != "answer"} for q in qs]}
 
@@ -117,11 +123,17 @@ def checkpoint(b: Checkpoint, x_passcode: str | None = Header(None)):
             feedback.append({"q": q["q"], "correct": ok, "note": "Correct" if ok else f"The answer is: {q['options'][q['answer']]}"})
         else:
             a = str(a or "").strip()[:2000]
-            g = {"score": 0, "note": "No answer given"} if not a else llm.chat(
-                [{"role": "system", "content": GRADE_PROMPT},
-                 {"role": "user", "content": f"Question: {q['q']}\nModel answer: {q['answer']}\nStudent: {agent._untrusted(a, 2000)}"}],
-                S["id"], as_json=True)
-            sc = max(0, min(100, int(g.get("score") or 0)))
+            try:
+                g = {"score": 0, "note": "No answer given"} if not a else llm.chat(
+                    [{"role": "system", "content": GRADE_PROMPT},
+                     {"role": "user", "content": f"Question: {q['q']}\nModel answer: {q['answer']}\nStudent: {agent._untrusted(a, 2000)}"}],
+                    S["id"], as_json=True)
+                sc = max(0, min(100, int(float(g.get("score") or 0))))
+            except llm.BudgetExceeded as ex:
+                raise HTTPException(402, str(ex))
+            except Exception as ex:  # the user's answers stay on their page; they can resubmit
+                print("[checkpoint] grading failed:", type(ex).__name__, str(ex)[:160], flush=True)
+                raise HTTPException(503, "Pip couldn't grade your written answer just now. Your answers are kept: submit again.")
             scores.append(sc)
             feedback.append({"q": q["q"], "correct": sc >= 70, "note": str(g.get("note", ""))[:200], "score": sc})
     score = round(sum(scores) / len(scores))
@@ -151,8 +163,10 @@ def _project(S: dict, pid: str) -> dict:
 
 def fill_brief(S: dict, p: dict) -> None:
     out = llm.chat([{"role": "system", "content": BRIEF_PROMPT},
-                    {"role": "user", "content": f"Project: {p['title']}\nSkills it teaches: {', '.join(p['skills'])}\n"
-                                                f"Gap skills to focus on: {', '.join(p.get('gap_skills', []))}"}], S["id"], as_json=True)
+                    {"role": "user", "content": f"Project: {p['title']}\nSkills it teaches: {', '.join(p['skills'])}\n" + (
+                        f"Gap skills to focus on: {', '.join(p.get('gap_skills', []))}" if p.get("gap_skills") else
+                        "The student already has these skills: make it a stretch project that shows them at a level "
+                        "beyond a typical CV (deployed, measured, documented).")}], S["id"], as_json=True)
     allowed = {canon(s) or s.lower() for s in p["skills"]} | set(S["profile"]["skills"])
     line = str(out.get("cv_line", ""))[:300]
     if scan(line) - allowed:  # no-invention: the CV line may only name skills this project teaches
@@ -162,10 +176,19 @@ def fill_brief(S: dict, p: dict) -> None:
                     for s in out.get("steps", []) if isinstance(s, dict)][:5])
 
 
+def brief_error(ex: Exception) -> str:
+    return str(ex) if isinstance(ex, llm.BudgetExceeded) else "The AI didn't answer in time. Try again in a moment."
+
+
 def _fill_all(S: dict) -> None:
     for p in S["v2"]["projects"]:
         if not p["brief"] or not p["steps"]:
-            fill_brief(S, p)
+            p["error"] = ""
+            try:
+                fill_brief(S, p)
+            except Exception as ex:  # one failed brief must not stop the others; the card offers a retry
+                print("[projects] brief failed:", type(ex).__name__, str(ex)[:160], flush=True)
+                p["error"] = brief_error(ex)
 
 
 @router.get("/api/v2/projects")
@@ -184,7 +207,13 @@ class ProjectRef(BaseModel):
 @router.post("/api/v2/projects/brief")
 def project_brief(b: ProjectRef, x_passcode: str | None = Header(None)):
     S = session(b.id, x_passcode)
-    fill_brief(S, _project(S, b.project_id))
+    p = _project(S, b.project_id)
+    try:
+        fill_brief(S, p)
+    except Exception as ex:
+        p["error"] = brief_error(ex)
+        raise HTTPException(402 if isinstance(ex, llm.BudgetExceeded) else 503, p["error"])
+    p["error"] = ""
     return state(S)
 
 
@@ -265,30 +294,38 @@ def publish(b: Publish, x_passcode: str | None = Header(None)):
     if not tok or len(tok) > 300 or re.search(r"\s", tok):
         raise HTTPException(400, "Paste a GitHub personal access token")
     if not p["brief"]:
-        fill_brief(S, p)
+        try:
+            fill_brief(S, p)
+        except Exception as ex:
+            raise HTTPException(402 if isinstance(ex, llm.BudgetExceeded) else 503, brief_error(ex))
     # The token lives only in this request: never stored in the session, never logged.
-    with httpx.Client(base_url="https://api.github.com", timeout=30, headers={
-            "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Pip-placement-coach"}) as gh:
-        me = gh.get("/user")
-        if me.status_code != 200:
-            raise _gh_error(me, "read your account")
-        owner = me.json()["login"]
-        r = gh.post("/user/repos", json={"name": b.repo, "private": b.private, "description": p["title"][:300],
-                                         "homepage": f"https://{owner}.github.io/{b.repo}/"})
-        if r.status_code != 201:
-            raise _gh_error(r, "create the repo")
-        repo = r.json()
-        for path, body in project_files(p, owner, b.repo).items():
-            r = gh.put(f"/repos/{owner}/{b.repo}/contents/{path}",
-                       json={"message": f"Add {path}", "content": base64.b64encode(body.encode()).decode()})
-            if r.status_code not in (200, 201):
-                raise _gh_error(r, f"commit {path}")
-        branch = gh.get(f"/repos/{owner}/{b.repo}").json().get("default_branch") or "main"
-        pg = gh.post(f"/repos/{owner}/{b.repo}/pages", json={"source": {"branch": branch, "path": "/"}})
-        pages = pg.json().get("html_url") if pg.status_code in (201, 409) else ""  # 409: Pages already on
-        if pg.status_code == 409 or (pg.status_code == 201 and not pages):
-            pages = f"https://{owner}.github.io/{b.repo}/"
+    try:
+        with httpx.Client(base_url="https://api.github.com", timeout=30, headers={
+                "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Pip-placement-coach"}) as gh:
+            me = gh.get("/user")
+            if me.status_code != 200:
+                raise _gh_error(me, "read your account")
+            owner = me.json()["login"]
+            r = gh.post("/user/repos", json={"name": b.repo, "private": b.private, "description": p["title"][:300],
+                                             "homepage": f"https://{owner}.github.io/{b.repo}/"})
+            if r.status_code != 201:
+                raise _gh_error(r, "create the repo")
+            repo = r.json()
+            for path, body in project_files(p, owner, b.repo).items():
+                r = gh.put(f"/repos/{owner}/{b.repo}/contents/{path}",
+                           json={"message": f"Add {path}", "content": base64.b64encode(body.encode()).decode()})
+                if r.status_code not in (200, 201):
+                    raise _gh_error(r, f"commit {path}")
+            branch = gh.get(f"/repos/{owner}/{b.repo}").json().get("default_branch") or "main"
+            pg = gh.post(f"/repos/{owner}/{b.repo}/pages", json={"source": {"branch": branch, "path": "/"}})
+            pages = pg.json().get("html_url") if pg.status_code in (201, 409) else ""  # 409: Pages already on
+            if pg.status_code == 409 or (pg.status_code == 201 and not pages):
+                pages = f"https://{owner}.github.io/{b.repo}/"
+    except httpx.HTTPError as ex:  # network trouble, not a GitHub answer
+        print("[publish] GitHub unreachable:", type(ex).__name__, flush=True)
+        raise HTTPException(502, "Pip couldn't reach GitHub just now. Try again; if the repo was already created, pick a new name "
+                                 "or use 'I built it - check my repo'.")
     note = "" if pages else ("GitHub Pages needs a public repo on the free plan" if b.private else
                              f"GitHub Pages couldn't be switched on (HTTP {pg.status_code})")
     p.update(status="published", repo_url=repo["html_url"], pages_url=pages or "", note=note)

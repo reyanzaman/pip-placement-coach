@@ -139,4 +139,44 @@ if sync_playwright:
             assert "Submit application" in logs[-1]
             b.close()
 
+# --- classroom: the OpenMAIC login works with a Secure access cookie over http (the live "Start my course" bug)
+import os  # noqa: E402
+
+import httpx  # noqa: E402
+
+from unlockd import classroom  # noqa: E402
+from unlockd.apply import FIX_BROWSER, fill_error  # noqa: E402
+from unlockd.skills import PROJECTS  # noqa: E402
+from unlockd.v2 import project_for  # noqa: E402
+
+seen = []
+
+
+def _om(req):
+    seen.append((req.url.path, req.headers.get("cookie")))
+    if req.url.path == "/api/access-code/verify":
+        return httpx.Response(200, json={"success": True},
+                              headers={"set-cookie": "openmaic_access=tok; Path=/; HttpOnly; Secure; SameSite=lax"})
+    return httpx.Response(200 if req.headers.get("cookie") == "openmaic_access=tok" else 401, json={"agents": []})
+
+
+os.environ["OPENMAIC_ACCESS_CODE"] = "test-code"
+with httpx.Client(base_url="http://localhost:3100", transport=httpx.MockTransport(_om)) as c:  # entered first, as _openmaic does
+    classroom._login(c)
+    ids = classroom._ensure_agents(c, {"maya": "Siti", "arif": "Wei Jie", "lin": "Priya", "sam": "Hafiz"})
+assert len(ids) == 4 and all(i.startswith("pip-c") for i in ids) and seen[-1][1] == "openmaic_access=tok", seen
+del os.environ["OPENMAIC_ACCESS_CODE"]
+S = {"v2": {"prefs": {"location": {"label": "Sepang, Selangor, Malaysia", "country": "Malaysia"}}}, "profile": {}}
+cast = classroom.pick_cast(S)
+assert set(cast) == {"maya", "arif", "lin", "sam"} and len(set(cast.values())) == 4 and set(cast.values()) <= set(classroom.NAMES["my"])
+assert classroom.country_code({"v2": {"prefs": {"location": {"label": "Leeds, United Kingdom"}}}, "profile": {}}) == "gb"
+assert classroom.country_code({"v2": {"prefs": {}}, "profile": {}}) == "my"
+assert "playwright install chromium" in FIX_BROWSER and fill_error(Exception("BrowserType.launch: Executable doesn't exist")) == FIX_BROWSER
+assert "Traceback" not in fill_error(TimeoutError("Timeout 45000ms exceeded")) and "yourself" in fill_error(RuntimeError("x"))
+
+# --- projects: gaps pick the closing project; no gaps still pick a showcase for the jobs' skills
+assert project_for({"power bi"})["id"] == "bi-dashboard"
+assert project_for(set(), {"react", "typescript"})["id"] == "fullstack" and project_for(set(), set()) is None
+assert all(project_for(set(), set(p["skills"])) for p in PROJECTS)
+
 print("test_prep: all checks passed")

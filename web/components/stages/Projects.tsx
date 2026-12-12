@@ -8,6 +8,7 @@ import type { Project } from "@/lib/types";
 import { BuildBlocks, PublishTick } from "../graphics/PublishTick";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
+import { useCycle, Working } from "../ui/Controls";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 import { StageHead } from "../ui/StageHead";
@@ -21,17 +22,20 @@ function PublishSheet({ p, open, onClose, onDone }: { p: Project; open: boolean;
   const [repo, setRepo] = useState(slug(p.title));
   const [priv, setPriv] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const label = useCycle(["Checking your GitHub token…", `Creating ${repo}…`, "Committing the README and starter code…",
+    "Adding the showcase page…", "Switching on GitHub Pages…", "Adding the project to your CV…"], busy, 2600);
+  const close = () => { setToken(""); setErr(""); onClose(); }; // never keep the token around
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token.trim() || !repo.trim()) return;
-    setBusy(true);
-    const r = await act(() => api.publish(p.id, token.trim(), repo.trim(), priv));
+    setBusy(true); setErr("");
+    const r = await act(() => api.publish(p.id, token.trim(), repo.trim(), priv), { onError: (m) => setErr(m) });
     setBusy(false);
-    setToken(""); // never keep the token around
-    if (r && asState(r)) { onClose(); onDone(); }
+    if (r && asState(r)) { close(); onDone(); }
   };
   return (
-    <Sheet open={open} onClose={onClose} title="Publish to GitHub">
+    <Sheet open={open} onClose={close} title="Publish to GitHub">
       {notReady.has("/api/v2/projects/publish") ? <ComingOnline what="GitHub publishing" /> : (
         <form className="stack" onSubmit={submit}>
           <p className="small">Pip creates <b>{repo || "your repo"}</b> ({priv ? "private" : "public"}) with a README, starter code and a GitHub Pages demo, then adds it to your profile as evidence.</p>
@@ -42,7 +46,8 @@ function PublishSheet({ p, open, onClose, onDone }: { p: Project; open: boolean;
           </div>
           <div className="field"><label htmlFor="repo">Repository name</label><input id="repo" className="input" value={repo} onChange={(e) => setRepo(slug(e.target.value))} required /></div>
           <Switch checked={priv} onChange={setPriv} label="Private repository" hint="GitHub Pages on private repos needs a paid plan" />
-          <div className="row"><Button type="submit" variant="primary" disabled={busy || !token}>{busy ? <span className="spin" aria-hidden /> : <Icon name="github" />}Create repo</Button><Button onClick={onClose}>Cancel</Button></div>
+          {err && <p className="small" role="alert" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {err}</p>}
+          <div className="row">{busy ? <Working label={label} /> : <><Button type="submit" variant="primary" disabled={!token}><Icon name="github" />{err ? "Try again" : "Create repo"}</Button><Button onClick={close}>Cancel</Button></>}</div>
         </form>
       )}
     </Sheet>
@@ -53,10 +58,12 @@ function DoneSheet({ p, open, onClose }: { p: Project; open: boolean; onClose: (
   const { act, notReady } = usePip();
   const [url, setUrl] = useState(p.repo_url);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const label = useCycle(["Opening your repo…", `Looking for ${p.skills.slice(0, 2).join(" and ")}…`, "Reading the README and code…", "Rescoring your jobs…"], busy, 2400);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    const r = await act(() => api.projectDone(p.id, url.trim()));
+    setBusy(true); setErr("");
+    const r = await act(() => api.projectDone(p.id, url.trim()), { onError: (m) => setErr(m) });
     setBusy(false);
     if (r) onClose();
   };
@@ -66,7 +73,8 @@ function DoneSheet({ p, open, onClose }: { p: Project; open: boolean; onClose: (
         <form className="stack" onSubmit={submit}>
           <p className="small">Pip reads your public repo, checks it covers {p.skills.join(", ")}, and rescores your jobs.</p>
           <div className="field"><label htmlFor="rurl">Repository URL</label><input id="rurl" className="input" type="url" placeholder="https://github.com/you/project" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
-          <div className="row"><Button type="submit" variant="primary" disabled={busy || !/^https?:\/\/github\.com\//.test(url.trim())}>{busy ? <span className="spin" aria-hidden /> : null}Review it</Button><Button onClick={onClose}>Cancel</Button></div>
+          {err && <p className="small" role="alert" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {err}</p>}
+          <div className="row">{busy ? <Working label={label} /> : <><Button type="submit" variant="primary" disabled={!/^https?:\/\/github\.com\//.test(url.trim())}>{err ? "Try again" : "Review it"}</Button><Button onClick={onClose}>Cancel</Button></>}</div>
         </form>
       )}
     </Sheet>
@@ -74,7 +82,18 @@ function DoneSheet({ p, open, onClose }: { p: Project; open: boolean; onClose: (
 }
 
 function ProjectCard({ p, i }: { p: Project; i: number }) {
+  const { state, act } = usePip();
   const [sheet, setSheet] = useState<"pub" | "done" | null>(null);
+  const [rewriting, setRewriting] = useState(false);
+  const [err, setErr] = useState("");
+  const writing = !p.brief && !p.steps.length && (rewriting || !!state?.busy) && !err;
+  const label = useCycle(["Picking a public dataset or API…", "Planning evening-sized steps…", "Checking it proves the right skills…", "Writing your CV line…"], writing, 2600);
+  const rewrite = async () => {
+    setRewriting(true); setErr("");
+    await act(() => api.projectBrief(p.id), { onError: (m) => setErr(m) });
+    setRewriting(false);
+  };
+  const problem = err || (!writing ? p.error : "");
   const [cheer, setCheer] = useState(false);
   const published = p.status === "published" || p.status === "done";
   return (
@@ -84,6 +103,7 @@ function ProjectCard({ p, i }: { p: Project; i: number }) {
         <span className={`pill ${published ? "have" : p.status === "building" ? "brand" : "neutral"}`}>{p.status === "todo" ? "To build" : p.status}</span>
       </div>
       <h3 className="h3">{p.title}</h3>
+      {p.kind === "showcase" && <p className="small"><span className="pill brand">Stretch project</span> You have no gaps for these jobs, so this one shows your skills at a level most CVs don&apos;t.</p>}
       <div className="chips" style={{ gap: 4 }}>{p.skills.map((s) => <span key={s} className={`pill ${p.gap_skills?.includes(s) ? "miss" : "neutral"}`}>{s}</span>)}</div>
       {p.brief && <p className="sub" style={{ fontSize: "var(--t-15)" }}>{p.brief}</p>}
       {p.steps.length > 0 && (
@@ -92,7 +112,13 @@ function ProjectCard({ p, i }: { p: Project; i: number }) {
         </ol>
       )}
       {p.note && <p className="small" role="note" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} className="inline" /> {p.note}</p>}
-      {!p.brief && !p.steps.length && <p className="small row tight" role="status"><span className="spin" aria-hidden />Pip is writing the brief and steps…</p>}
+      {writing && <Working label={label} />}
+      {!p.brief && !p.steps.length && !writing && (
+        <div className="row" role={problem ? "alert" : undefined}>
+          {problem && <span className="small" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {problem}</span>}
+          <Button size="sm" onClick={rewrite}>{problem ? "Try again" : "Write the brief"}</Button>
+        </div>
+      )}
       {p.cv_line && <p className="small" style={{ padding: 12, borderRadius: 12, background: "var(--panel-2)", border: "1px solid var(--line)" }}><b>CV line:</b> {p.cv_line}</p>}
       <div className="row">
         {p.repo_url && <a className="btn" href={p.repo_url} target="_blank" rel="noreferrer"><Icon name="github" />Repo</a>}
@@ -126,7 +152,8 @@ export function Projects() {
       {state.projects.length ? (
         <div className="grid-2">{state.projects.map((p, i) => <ProjectCard key={p.id} p={p} i={i} />)}</div>
       ) : (
-        <div className="soon"><p className="h4">No project needed</p><p className="small">Your plan doesn&apos;t have gaps a project would close. Head to your CV.</p></div>
+        <div className="soon"><p className="h4">No project yet</p><p className="small">Choose your jobs and plan on the Analysis step, and Pip will suggest a portfolio project for them.</p>
+          <Button onClick={() => go("analysis")}>Go to Analysis</Button></div>
       )}
       <div className="row"><Button variant="primary" size="lg" onClick={() => go("cv")}>Next: your CV<Icon name="arrow" /></Button></div>
     </div>

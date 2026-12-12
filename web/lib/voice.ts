@@ -37,9 +37,11 @@ export function stopSpeaking() {
 }
 
 let token = 0;
+const FEMALE = /female|zira|susan|hazel|samantha|karen|victoria|moira|tessa|fiona|aria|jenny|libby|sonia|natasha|heera|neerja|yasmin|clara|emma|ava|serena/i;
+const MALE = /\bmale|david|mark|george|daniel|alex|guy|ryan|ravi|james|thomas|fred|oliver|william|prabhat|wayne|brian|christopher|eric|roger/i;
 /** Speak text; resolves when finished or stopped. `voice` is a Gemini voice name for /api/tts;
  *  pitch/rate/voiceIndex vary the device-voice fallback so different speakers sound different. */
-export async function speak(text: string, onStart?: () => void, o: { voice?: string; pitch?: number; rate?: number; voiceIndex?: number } = {}): Promise<void> {
+export async function speak(text: string, onStart?: () => void, o: { voice?: string; pitch?: number; rate?: number; voiceIndex?: number; gender?: "m" | "f" } = {}): Promise<void> {
   stopSpeaking();
   const mine = ++token;
   const clean = text.replace(/[*_#`>]/g, "").slice(0, 600);
@@ -59,8 +61,12 @@ export async function speak(text: string, onStart?: () => void, o: { voice?: str
     settle = ok;
     setTimeout(ok, 4000 + clean.length * 90); // some engines never fire onend
     const u = new SpeechSynthesisUtterance(clean);
-    const en = speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en"));
-    if (o.voiceIndex != null && en.length) u.voice = en[o.voiceIndex % en.length];
+    const all = speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en"));
+    const fem = (v: SpeechSynthesisVoice) => FEMALE.test(v.name);
+    // Device voices rarely say their gender in a field, so match it from well-known names.
+    const en = o.gender ? all.filter((v) => (o.gender === "f" ? fem(v) : !fem(v) && MALE.test(v.name))) : all;
+    const pick = en.length ? en : all;
+    if ((o.voiceIndex != null || o.gender) && pick.length) u.voice = pick[(o.voiceIndex ?? 0) % pick.length];
     u.pitch = o.pitch ?? 1; u.rate = o.rate ?? 1;
     u.onstart = () => onStart?.(); u.onend = () => ok(); u.onerror = () => ok();
     speechSynthesis.speak(u);

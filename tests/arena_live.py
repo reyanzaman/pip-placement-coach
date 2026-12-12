@@ -1,12 +1,13 @@
 """Live check of the competitive interview against a running server (fictional student Aina; spends ~2 US cents).
-Run:  .venv\\Scripts\\python tests\\arena_live.py   (server on :8000)"""
+Run:  .venv\\Scripts\\python tests\\arena_live.py   (server on :8000; PIP_API and PIP_PASSCODE override)"""
 import json
+import os
 import time
 
 import httpx
 
-B = "http://localhost:8000"
-c = httpx.Client(base_url=B, timeout=180)
+B = os.getenv("PIP_API", "http://localhost:8000")
+c = httpx.Client(base_url=B, timeout=180, headers={"X-Passcode": os.getenv("PIP_PASSCODE", "")})
 
 
 def call(method, url, retries=4, **kw):
@@ -24,14 +25,15 @@ sid = call("POST", "/api/session")["id"]
 prefs = {"location": "XMUM, Sepang", "radius_km": 40, "countries": ["Malaysia"], "work_rights": ["Malaysia"],
          "roles": ["Data analyst"], "job_type": "internship"}
 with open("demo/aina_demo_cv_two_column.pdf", "rb") as f:
-    call("POST", "/api/v2/brief", data={"id": sid, "prefs": json.dumps(prefs)}, files={"cv": f})
+    call("POST", "/api/v2/brief", data={"id": sid, "prefs": json.dumps(prefs), "skills": "Python, SQL, Excel, pandas"}, files={"cv": f})
 call("POST", "/api/v2/search", json={"id": sid})
 while call("GET", f"/api/v2/state?id={sid}")["busy"]:
     time.sleep(2)
 job = call("GET", f"/api/v2/state?id={sid}")["jobs"][0]
 print("job:", job["title"], "@", job["company"], "chance", job["chance"])
 a = call("POST", "/api/v2/arena/start", json={"id": sid, "job_id": job["id"]})["arena"]
-print("rivals:", [x["name"] for x in a["candidates"][1:]])
+print("interviewer:", a["interviewer"]["name"], "|", a["interviewer"]["title"], "| ~", a["est_minutes"], "min")
+print("rivals:", [(x["name"], x["persona"]["vibe"], x["voice"]) for x in a["candidates"][1:]])
 answers = [
     "For my final-year project I had two weeks to learn pandas. I built small notebooks each day and cleaned a 2,000-row "
     "survey dataset; the dashboard I built was used by my lecturer in class.",
@@ -44,10 +46,18 @@ answers = [
 ]
 for q, ans in zip(a["questions"], answers):
     d = call("POST", "/api/v2/arena/answer", json={"id": sid, "answer": ans, "seconds": 24, "spoken": True})
+    if d.get("probe"):  # the strict interviewer cut in: add to the answer and send it again
+        print("  interviewer:", d["probe"])
+        ans += " I personally wrote the cleaning script, and it cut the manual work from two days to two hours."
+        d = call("POST", "/api/v2/arena/answer", json={"id": sid, "answer": ans, "seconds": 30, "spoken": True, "probed": True})
     a = d["arena"]
-    while a["status"] == "judging":  # judge was busy: retry the decision
-        time.sleep(15)
-        a = call("POST", "/api/v2/arena/judge", json={"id": sid})["arena"]
+    rnd = a["rounds"][-1]
+    print(f"  Q{len(a['rounds'])} rivals:", {k: v[:70] for k, v in rnd["answers"].items() if k != "user"}, "| probes:", list(rnd["probes"]))
+    if len(a["rounds"]) == 1:  # question a rival once: the exchange joins their transcript
+        k = a["candidates"][1]["key"]
+        a = call("POST", "/api/v2/arena/ask", json={"id": sid, "key": k, "question": "What exactly was your own part in that project?"})["arena"]
+        print("  asked", k, "->", a["rounds"][-1]["asks"][0]["a"][:120])
+a = call("POST", "/api/v2/arena/judge", json={"id": sid})["arena"]
 r = a["result"]
 print("winner:", r["winner"], "| you won:", r["you_won"], "| your rank:", r["rank"])
 print("market:", r["market_note"])

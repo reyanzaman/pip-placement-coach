@@ -6,6 +6,18 @@
       "runtimeExecutable": "C:\\Users\\Reyan\\Downloads\\Agent\\.venv\\Scripts\\python.exe",
       "runtimeArgs": ["-W", "ignore", "-m", "uvicorn", "unlockd.server:app", "--port", "8000"],
       "port": 8000
+    },
+    {
+      "name": "test-api",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd /d C:\\Users\\Reyan\\Downloads\\Agent && set DEMO_PASSCODE=local-test&& set PYTHONIOENCODING=utf-8&& .venv\\Scripts\\python.exe -W ignore -m uvicorn unlockd.server:app --port 8020"],
+      "port": 8020
+    },
+    {
+      "name": "test-web",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd /d C:\\Users\\Reyan\\Downloads\\Agent\\web && set PIP_API=http://localhost:8020&& npx -y pnpm@10 dev -p 3020"],
+      "port": 3020
     }
   ]
 }

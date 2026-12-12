@@ -1,19 +1,37 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, asState, NotReadyError, SessionExpiredError, sid } from "./api";
+import { api, ApiError, asState, NotReadyError, SessionExpiredError, sid } from "./api";
 import type { PipState, Stage } from "./types";
 
 export type Mood = "idle" | "thinking" | "listening" | "speaking";
+
+/** Any failure -> one short, actionable sentence (never a stack trace). 400s already carry the server's friendly text. */
+export function friendly(e: unknown): string {
+  if (e instanceof ApiError) {
+    const m = e.message || "";
+    if (e.status === 401) return "Pip needs the demo passcode. Enter it to continue.";
+    if (e.status === 402) return /session/i.test(m) ? "This session hit its AI spending limit. Press Reset cost in the header, then retry."
+      : "The demo's overall AI budget is used up, so AI features are paused.";
+    if (e.status === 503 || e.status === 504 || e.status === 429) return "The AI is busy right now. Wait a few seconds and retry.";
+    if (e.status === 502) return m && !/bad gateway/i.test(m) ? m : "A service Pip relies on didn't answer. Please retry.";
+    if (e.status >= 500) return m && !/internal server error/i.test(m) ? m : "Something went wrong on Pip's side. Please retry.";
+    return m || "Please check the form and try again.";
+  }
+  if (e instanceof TypeError) return "Can't reach Pip's server. Check your connection, then retry.";
+  return "Something unexpected happened. Please retry.";
+}
 
 interface Ctx {
   sid: string;
   state: PipState | null;
   error: string;
   setError: (e: string) => void;
+  /** Re-runs the action that last failed (shown as "Retry" on the toast). */
+  retry: (() => void) | null;
   mood: Mood;
   setMood: (m: Mood) => void;
   /** Run an action; if it returns state, render it. Errors become a toast; NotReady becomes a "coming online" flag. */
-  act: <T>(fn: () => Promise<T>, opts?: { quiet?: boolean }) => Promise<T | undefined>;
+  act: <T>(fn: () => Promise<T>, opts?: ActOpts) => Promise<T | undefined>;
   refresh: () => Promise<void>;
   go: (s: Stage) => void;
   setState: (s: PipState) => void;
@@ -23,6 +41,9 @@ interface Ctx {
   ask: (text: string, opts?: { open?: boolean; voice?: boolean }) => void;
   setAsk: (fn: (text: string, opts?: { open?: boolean; voice?: boolean }) => void) => void;
 }
+
+/** quiet: don't animate Pip. onError: show the message inline instead of the toast (the caller keeps the user's input). */
+export type ActOpts = { quiet?: boolean; onError?: (msg: string) => void };
 
 const C = createContext<Ctx | null>(null);
 export const usePip = () => {
@@ -34,7 +55,9 @@ export const usePip = () => {
 export function PipProvider({ children }: { children: ReactNode }) {
   const [id, setId] = useState("");
   const [state, setState] = useState<PipState | null>(null);
-  const [error, setError] = useState("");
+  const [error, setErr] = useState("");
+  const [retry, setRetry] = useState<(() => void) | null>(null);
+  const setError = useCallback((e: string) => { setErr(e); if (!e) setRetry(null); }, []);
   const [mood, setMood] = useState<Mood>("idle");
   const [pending, setPending] = useState(0);
   const [notReady, setNotReady] = useState<Set<string>>(new Set());
@@ -52,9 +75,9 @@ export function PipProvider({ children }: { children: ReactNode }) {
         const n = await api.newSession();
         setId(n);
         setState(await api.state());
-      } else setError(e instanceof Error ? e.message : "Pip's server is not reachable");
+      } else setError(friendly(e));
     }
-  }, []);
+  }, [setError]);
 
   useEffect(() => { void boot(); }, [boot]);
 
@@ -63,7 +86,7 @@ export function PipProvider({ children }: { children: ReactNode }) {
     catch (e) { if (e instanceof SessionExpiredError) { sid.clear(); await boot(); } }
   }, [boot]);
 
-  const act = useCallback(async <T,>(fn: () => Promise<T>, opts?: { quiet?: boolean }) => {
+  const act = useCallback(async <T,>(fn: () => Promise<T>, opts?: ActOpts): Promise<T | undefined> => {
     setPending((n) => n + 1);
     if (!opts?.quiet) setMood("thinking");
     setError("");
@@ -75,13 +98,20 @@ export function PipProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       if (e instanceof NotReadyError) setNotReady((p) => new Set(p).add(e.route));
       else if (e instanceof SessionExpiredError) { sid.clear(); await boot(); setError("Your session expired, so Pip started a fresh one."); }
-      else setError(e instanceof Error ? e.message : String(e));
+      else {
+        const msg = friendly(e);
+        if (e instanceof Error) console.warn("[pip]", e);  // details for the console only, never the screen
+        if (opts?.onError) opts.onError(msg);
+        else { setErr(msg); setRetry(() => () => void actRef.current(fn, opts)); }
+      }
       return undefined;
     } finally {
       setPending((n) => n - 1);
       if (!opts?.quiet) setMood("idle");
     }
-  }, [boot]);
+  }, [boot, setError]);
+  const actRef = useRef(act);
+  useEffect(() => { actRef.current = act; }, [act]);
 
   // Poll while Pip works in the background (search, course, auto-fill).
   const live = !!state && (state.busy || state.course?.status === "running" || state.course?.status === "queued" ||
@@ -98,11 +128,11 @@ export function PipProvider({ children }: { children: ReactNode }) {
   }, [act]);
 
   const value = useMemo<Ctx>(() => ({
-    sid: id, state, error, setError, mood: live && mood === "idle" ? "thinking" : mood, setMood, act, refresh, go, setState,
+    sid: id, state, error, setError, retry, mood: live && mood === "idle" ? "thinking" : mood, setMood, act, refresh, go, setState,
     notReady, pending: pending > 0,
     ask: (t, o) => askRef.current(t, o),
     setAsk: (fn) => { askRef.current = fn; },
-  }), [id, state, error, mood, live, act, refresh, go, notReady, pending]);
+  }), [id, state, error, setError, retry, mood, live, act, refresh, go, notReady, pending]);
 
   return <C.Provider value={value}>{children}</C.Provider>;
 }

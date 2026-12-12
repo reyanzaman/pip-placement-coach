@@ -27,6 +27,12 @@ const P: Record<string, string> = {
   mail: "M4.5 4.5h15a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2zM3 6.5l9 6.5 9-6.5",
   play: "M7 4v16l13-8z",
   filter: "M3 5h18M6 12h12M10 19h4",
+  chevron: "M6 9l6 6 6-6",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1.5v2M12 20.5v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1.5 12h2M20.5 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z",
+  minus: "M5 12h14",
+  reset: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
 };
 export type IconName = keyof typeof P;
 

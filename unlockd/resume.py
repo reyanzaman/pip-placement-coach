@@ -3,6 +3,7 @@ both the live preview and the PDF (PyMuPDF Story), and a DOCX twin. All four des
 standard headings, real text, no layout tables or images."""
 import copy
 import html
+import io
 import json
 import re
 from pathlib import Path
@@ -10,7 +11,10 @@ from string import Template
 
 import docx
 import pymupdf
-from docx.shared import Pt, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Mm, Pt, RGBColor
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
@@ -24,17 +28,33 @@ from .v2 import background, rescore, _lock, session, state, step
 router = APIRouter()
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 TEMPLATES = ("classic", "modern", "compact", "elegant")
-FONTS = {  # preview stack (browser), PDF family (PyMuPDF built-in fonts)
-    "Inter": ("Inter, Arial, Helvetica, sans-serif", "sans-serif"),
-    "Roboto": ("Roboto, Arial, Helvetica, sans-serif", "sans-serif"),
-    "Georgia": ("Georgia, 'Times New Roman', serif", "serif"),
-    "Source Serif": ("'Source Serif 4', 'Source Serif Pro', Georgia, serif", "serif"),
-}
+# name: (browser stack, PyMuPDF built-in fallback, [(regular, bold, italic, bold italic) font files: Windows, then Linux twins])
+FONTS = {
+    "Arial": ("Arial, 'Liberation Sans', Helvetica, sans-serif", "sans-serif",
+              [("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+               ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf")]),
+    "Segoe UI": ("'Segoe UI', -apple-system, system-ui, 'Helvetica Neue', Arial, sans-serif", "sans-serif",
+                 [("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf")]),
+    "Trebuchet MS": ("'Trebuchet MS', 'Lucida Grande', 'Segoe UI', sans-serif", "sans-serif",
+                     [("trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf")]),
+    "Georgia": ("Georgia, 'Times New Roman', serif", "serif", [("georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf")]),
+    "Garamond": ("Garamond, 'EB Garamond', 'Times New Roman', serif", "serif", [("GARA.TTF", "GARABD.TTF", "GARAIT.TTF", "")]),
+    "Times New Roman": ("'Times New Roman', 'Liberation Serif', Times, serif", "serif",
+                        [("times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"),
+                         ("LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf")]),
+}  # Calibri, Cambria and Palatino are left out: their ligatures come out of the PDF as junk characters an ATS can't read
+OLD_FONTS = {"Inter": "Segoe UI", "Roboto": "Arial", "Source Serif": "Georgia"}  # names saved by earlier versions
+FONT_DIRS = [Path("C:/Windows/Fonts"), Path("/usr/share/fonts"), Path("/usr/local/share/fonts")]
+PRESETS = {"classic": ("Georgia", "#1f3a5f"), "modern": ("Segoe UI", "#1d4ed8"),  # each design's own font + accent
+           "compact": ("Arial", "#0f766e"), "elegant": ("Garamond", "#7a2e3a")}
+UPPER = {"modern": ("h2",), "compact": ("h2",), "elegant": ("h2",)}  # MuPDF ignores text-transform, so the PDF gets real capitals
+SEPARATORS = {"classic": " | ", "modern": "  ·  ", "compact": "  |  ", "elegant": "  ·  "}  # contact line
 SECTIONS = ("summary", "work", "projects", "education", "skills", "certificates", "languages")
 HEADINGS = {"summary": "Summary", "work": "Experience", "projects": "Projects", "education": "Education",
             "skills": "Skills", "certificates": "Certifications", "languages": "Languages"}
-MARGINS = {"classic": (50, 45), "modern": (48, 42), "compact": (36, 30), "elegant": (56, 48)}  # PDF points (x, y)
-DEFAULT_META = {"template": "classic", "accent": "#1d4ed8", "font": "Inter", "size": 10.5, "spacing": 1.0,
+MARGINS = {"classic": (54, 46), "modern": (46, 38), "compact": (36, 30), "elegant": (60, 50)}  # PDF points (x, y)
+BLEED = {"modern"}  # header band runs to the page edges; content is padded instead of the page
+DEFAULT_META = {"template": "classic", "accent": PRESETS["classic"][1], "font": PRESETS["classic"][0], "size": 10.5, "spacing": 1.0,
                 "sections": list(SECTIONS), "job_id": ""}
 
 # ---------------------------------------------------------------- schema + validation
@@ -90,7 +110,9 @@ def clean_meta(new: dict | None, old: dict | None) -> dict:
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(new["accent"])):
             raise ValueError("meta.accent must be a colour like #1d4ed8")
         m["accent"] = new["accent"]
+    m["font"] = OLD_FONTS.get(m["font"], m["font"])
     if "font" in new:
+        new = {**new, "font": OLD_FONTS.get(new["font"], new["font"])}
         if new["font"] not in FONTS:
             raise ValueError(f"meta.font must be one of {', '.join(FONTS)}")
         m["font"] = new["font"]
@@ -188,131 +210,338 @@ def add_project(S: dict, pj: dict) -> None:
 
 
 # ---------------------------------------------------------------- HTML (shared by preview and PDF)
+_FONT_CACHE: dict[str, tuple[Path, tuple] | None] = {}
+
+
+def font_files(name: str) -> tuple[Path, tuple] | None:
+    """(folder, file names) of a font on this machine, or None to fall back to PyMuPDF's built-in fonts (e.g. in Docker)."""
+    if name not in _FONT_CACHE:
+        _FONT_CACHE[name] = None
+        for files in FONTS[name][2]:
+            for root in FONT_DIRS:
+                hits = list(root.rglob(files[0]))[:1] if root.is_dir() and root.name != "Fonts" else [root / files[0]]
+                if hits and hits[0].is_file() and (hits[0].parent / files[1]).is_file():
+                    _FONT_CACHE[name] = (hits[0].parent, files)
+                    break
+            if _FONT_CACHE[name]:
+                break
+    return _FONT_CACHE[name]
+
+
+def _mix(hex_: str, other: str, t: float) -> str:
+    a, b = (tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) for h in (hex_, other))
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+BASE_CSS = """body { margin: 0; font-family: $font; font-size: ${size}pt; line-height: $lh; color: #1f2328; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { padding-left: 13pt; margin-top: 1pt; }
+li { margin: 0 0 ${li}pt 0; }
+.item { margin: 0 0 ${gap}pt 0; }
+.sub { color: #57606a; }
+.date, .c { white-space: nowrap; }
+.skill { margin: 0 0 ${li}pt 0; }
+"""
+PDF_CSS = "table.row { width: 100%; border-collapse: collapse; } table.row td { padding: 0; vertical-align: top; } td.date { text-align: right; padding-left: 12pt; }"
+PREVIEW_CSS = ".row { display: flex; justify-content: space-between; align-items: baseline; gap: 12pt; } .row .date { flex: none; }"
+
+
 def _css(meta: dict, for_pdf: bool) -> str:
-    size, sp = float(meta["size"]), float(meta["spacing"])
-    font = FONTS.get(meta["font"], FONTS["Inter"])[1 if for_pdf else 0]
-    t = Template((TEMPLATES_DIR / f"{meta['template']}.css").read_text(encoding="utf-8"))
-    return t.substitute(font=font, size=f"{size:g}", lh=f"{1.3 * sp:.2f}", h1=f"{size * 1.9:.1f}", h2=f"{size * 1.15:.1f}",
-                        gap=f"{8 * sp:.1f}", half=f"{4 * sp:.1f}", accent=meta["accent"])
+    size, sp, t, accent = float(meta["size"]), float(meta["spacing"]), meta["template"], meta["accent"]
+    name = OLD_FONTS.get(meta["font"], meta["font"]) if OLD_FONTS.get(meta["font"], meta["font"]) in FONTS else "Arial"
+    face, font = "", FONTS[name][0]
+    if for_pdf:
+        found = font_files(name)
+        font = "ResumeFont" if found else FONTS[name][1]
+        if found:
+            for f, extra in zip(found[1], ("", "font-weight: bold;", "font-style: italic;", "font-weight: bold; font-style: italic;")):
+                if f:
+                    face += f"@font-face {{ font-family: ResumeFont; src: url({f}); {extra} }}\n"
+    mx, my = MARGINS[t]
+    z = {f"s{k}": f"{size * k / 100:.1f}" for k in (85, 92, 100, 108, 115, 125, 140, 200, 220, 240)}
+    v = dict(font=font, size=f"{size:g}", lh=f"{1.32 * sp:.2f}", gap=f"{7 * sp:.1f}", half=f"{3.5 * sp:.1f}", li=f"{1.2 * sp:.1f}",
+             sec=f"{13 * sp:.1f}", accent=accent, tint=_mix(accent, "#ffffff", 0.9), soft=_mix(accent, "#ffffff", 0.72),
+             dark=_mix(accent, "#000000", 0.25), mx=f"{mx}", my=f"{my}", **z)
+    css = Template(BASE_CSS + (TEMPLATES_DIR / f"{t}.css").read_text(encoding="utf-8")).substitute(v)
+    return face + css + (PDF_CSS if for_pdf else PREVIEW_CSS)
 
 
-def body_html(r: dict) -> str:
+def bare(url: str) -> str:
+    """How a link is printed: no scheme, no www, no trailing slash (an ATS still reads it as a link)."""
+    return re.sub(r"^https?://(www\.)?", "", url or "").rstrip("/")
+
+
+def body_html(r: dict, pdf: bool = False) -> str:
+    """One reading order for every design: header, then each section top to bottom. Dates sit on the right of their
+    title row; the PDF does that with a borderless two-cell row (an ATS reads it as 'title  date'), the browser with flex."""
     e = html.escape
     b, m = r["basics"], r["meta"]
-    joined = lambda *xs: ", ".join(x for x in xs if x)  # noqa: E731
+    joined = lambda *xs, s=", ": s.join(x for x in xs if x)  # noqa: E731
     dates = lambda x: " – ".join(d for d in (x.get("startDate"), x.get("endDate")) if d)  # noqa: E731
-    row = lambda main, d: f'<p class="row"><b>{e(main)}</b>{" · <span class=date>" + e(d) + "</span>" if d else ""}</p>'  # noqa: E731
     ul = lambda xs: "<ul>" + "".join(f"<li>{e(x)}</li>" for x in xs if x) + "</ul>" if any(xs) else ""  # noqa: E731
-    contact = [b["email"], b["phone"], joined(b["location"].get("city"), b["location"].get("countryCode")), b["url"],
-               *[p["url"] for p in b["profiles"]]]
-    h = [f'<div class="head"><h1>{e(b["name"] or "Your Name")}</h1>',
+    sub = lambda s: f'<p class="sub">{e(s)}</p>' if s else ""  # noqa: E731
+    up = lambda tag, s: s.upper() if pdf and tag in UPPER.get(m["template"], ()) else s  # noqa: E731
+
+    def row(main: str, d: str) -> str:
+        if pdf:
+            return (f'<table class="row"><tr><td class="t"><b>{e(main)}</b></td>'
+                    f'{f"<td class=date>{e(d)}</td>" if d else ""}</tr></table>')
+        return f'<div class="row"><b class="t">{e(main)}</b>{f"<span class=date>{e(d)}</span>" if d else ""}</div>'
+    contact = [b["email"], b["phone"], joined(b["location"].get("city"), b["location"].get("countryCode")), bare(b["url"]),
+               *[bare(p["url"]) for p in b["profiles"]]]
+    sep = e(SEPARATORS.get(m["template"], " | "))
+    h = [f'<div class="head"><h1>{e(up("h1", b["name"] or "Your Name"))}</h1>',
          f'<p class="label">{e(b["label"])}</p>' if b["label"] else "",
-         f'<p class="contact">{" | ".join(e(c) for c in contact if c)}</p></div>']
+         f'<p class="contact">{sep.join(f"<span class=c>{e(c)}</span>" for c in contact if c)}</p></div><div class="main">']
     for sec in m["sections"]:
         items = r.get(sec)
         if sec == "summary":
             if b["summary"]:
-                h.append(f'<h2>Summary</h2><p>{e(b["summary"])}</p>')
+                h.append(f'<div class="sec"><h2>{up("h2", "Summary")}</h2><p class="summary">{e(b["summary"])}</p></div>')
             continue
         if not items:
             continue
-        h.append(f"<h2>{HEADINGS[sec]}</h2>")
+        h.append(f'<div class="sec"><h2>{up("h2", HEADINGS[sec])}</h2>')
         for x in items:
             if sec == "work":
-                h.append(f'<div class="item">{row(joined(x["position"], x["name"]), dates(x))}'
-                         f'{"<p>" + e(x["summary"]) + "</p>" if x["summary"] else ""}{ul(x["highlights"])}</div>')
+                if m["template"] == "compact":
+                    h.append(f'<div class="item">{row(joined(x["position"], x["name"], s=" — "), dates(x))}{sub(x["location"])}')
+                else:
+                    h.append(f'<div class="item">{row(x["position"] or x["name"], dates(x))}{sub(joined(x["name"] if x["position"] else "", x["location"]))}')
+                h.append(f'{"<p>" + e(x["summary"]) + "</p>" if x["summary"] else ""}{ul(x["highlights"])}</div>')
             elif sec == "projects":
-                h.append(f'<div class="item">{row(x["name"], x["url"])}{"<p>" + e(x["description"]) + "</p>" if x["description"] else ""}'
-                         f'{ul(x["highlights"])}{"<p>Tools: " + e(", ".join(x["keywords"])) + "</p>" if x["keywords"] else ""}</div>')
+                h.append(f'<div class="item">{row(x["name"], dates(x))}{sub(bare(x["url"]))}{"<p>" + e(x["description"]) + "</p>" if x["description"] else ""}'
+                         f'{ul(x["highlights"])}{"<p class=tools><i>Tools:</i> " + e(", ".join(x["keywords"])) + "</p>" if x["keywords"] else ""}</div>')
             elif sec == "education":
-                h.append(f'<div class="item">{row(joined(joined(x["studyType"], x["area"]), x["institution"]), dates(x))}'
-                         f'{"<p>" + e(x["score"]) + "</p>" if x["score"] else ""}{ul(x["courses"])}</div>')
+                degree = joined(x["studyType"], x["area"], s=" in ")
+                if m["template"] == "compact":
+                    h.append(f'<div class="item">{row(joined(degree, x["institution"], s=" — "), dates(x))}')
+                else:
+                    h.append(f'<div class="item">{row(degree or x["institution"], dates(x))}{sub(x["institution"] if degree else "")}')
+                h.append(f'{"<p>" + e(x["score"]) + "</p>" if x["score"] else ""}{ul(x["courses"])}</div>')
             elif sec == "skills":
                 name = "" if x["name"].lower() in ("skills", "") else f"<b>{e(x['name'])}:</b> "
-                h.append(f'<p>{name}{e(", ".join(x["keywords"]))}</p>')
+                h.append(f'<p class="skill">{name}{e(", ".join(k for k in x["keywords"] if k))}</p>')
             elif sec == "certificates":
-                h.append(f'<p>{e(joined(x["name"], x["issuer"], x["date"]))}</p>')
+                h.append(f'<p class="skill"><b>{e(x["name"])}</b>{e(", " + joined(x["issuer"], x["date"])) if x["issuer"] or x["date"] else ""}</p>')
             elif sec == "languages":
-                h.append(f'<p>{e(joined(x["language"], x["fluency"]))}</p>')
-    return "".join(h)
+                h.append(f'<p class="skill"><b>{e(x["language"])}</b>{e(" — " + x["fluency"]) if x["fluency"] else ""}</p>')
+        h.append("</div>")
+    return "".join(h) + "</div>"
 
 
 def preview_html(r: dict) -> str:
-    page = ("html{background:#e5e7eb}body{background:#fff;max-width:210mm;min-height:297mm;margin:16px auto;"
-            f"padding:{MARGINS[r['meta']['template']][1]}pt {MARGINS[r['meta']['template']][0]}pt;box-sizing:border-box;"
-            "box-shadow:0 2px 16px rgba(0,0,0,.12)}")
+    t = r["meta"]["template"]
+    mx, my = MARGINS[t]
+    pad = f"0 0 {my}pt" if t in BLEED else f"{my}pt {mx}pt"
+    page = ("html{background:#e9eaee}body{background:#fff;width:210mm;min-height:297mm;margin:16px auto;"
+            f"padding:{pad};box-sizing:border-box;box-shadow:0 1px 3px rgba(0,0,0,.08),0 8px 28px rgba(0,0,0,.10)}}")
     return (f"<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{html.escape(r['basics']['name'] or 'Resume')}</title>"
             f"<style>{_css(r['meta'], False)}{page}</style></head><body>{body_html(r)}</body></html>")
 
 
 def render(r: dict, out_base: Path) -> dict:
-    """PDF (from the same HTML as the preview) and DOCX. Returns the file names."""
+    """PDF (same HTML and CSS as the preview, fonts embedded when the machine has them) and DOCX. Returns the file names."""
     m = r["meta"]
     pdf, dx = out_base.with_suffix(".pdf"), out_base.with_suffix(".docx")
-    story = pymupdf.Story(html=body_html(r), user_css=_css(m, True))
-    writer = pymupdf.DocumentWriter(str(pdf))
+    found = font_files(OLD_FONTS.get(m["font"], m["font"])) if OLD_FONTS.get(m["font"], m["font"]) in FONTS else None
+    story = pymupdf.Story(html=body_html(r, pdf=True), user_css=_css(m, True), archive=pymupdf.Archive(str(found[0])) if found else None)
+    buf = io.BytesIO()  # in memory: on Windows the writer keeps a file locked until it is garbage-collected
+    writer = pymupdf.DocumentWriter(buf)
     mx, my = MARGINS[m["template"]]
-    more, rect = True, pymupdf.paper_rect("a4")
+    bleed = m["template"] in BLEED
+    more, rect, first = True, pymupdf.paper_rect("a4"), True
     while more:
         dev = writer.begin_page(rect)
-        more, _ = story.place(rect + (mx, my, -mx, -my))
+        more, _ = story.place(rect + (0 if bleed else mx, 0 if bleed and first else my, 0 if bleed else -mx, -my))
         story.draw(dev)
         writer.end_page()
+        first = False
     writer.close()
+    with pymupdf.open(stream=buf.getvalue(), filetype="pdf") as doc:
+        if found:  # embedded system font: keep only the glyphs used, then make its text layer plain
+            try:
+                doc.subset_fonts()
+            except Exception:  # noqa: BLE001  a bigger file is fine; a failed render is not
+                pass
+            _fix_text_layer(doc)
+        doc.set_metadata({"title": f"{r['basics']['name'] or 'Resume'} – Resume", "author": r["basics"]["name"], "creator": "Pip"})
+        pdf.write_bytes(doc.tobytes(garbage=3, deflate=True))
     _docx(r, dx)
     return {"pdf": pdf.name, "docx": dx.name}
 
 
+FIX_UNI = {0x00AD: "-", 0x2010: "-", 0x2011: "-", 0x00A0: " ", 0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl"}
+
+
+def _uni(h: str) -> str:
+    """A ToUnicode destination: UTF-16BE, or (as MuPDF writes past U+FFFF) a bare code point."""
+    return bytes.fromhex(h).decode("utf-16-be", "replace") if len(h) % 4 == 0 and len(h) > 4 else chr(int(h, 16))
+
+
+def _fix_text_layer(doc) -> None:
+    """Embedded fonts share one glyph between '-' and the soft hyphen, and between space and no-break space, and MuPDF's
+    ToUnicode map picks the odd one; ligatures come out as one character. Rewrite each map so the text an ATS
+    extracts is plain: '-', ' ', 'fi'."""
+    for x in range(1, doc.xref_length()):
+        tu = doc.xref_get_key(x, "ToUnicode")
+        if tu[0] != "xref":
+            continue
+        ref = int(tu[1].split()[0])
+        cmap = doc.xref_stream(ref).decode("latin-1")
+        m: dict[int, str] = {}
+        for blk in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+            for lo, hi, dst in re.findall(r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>", blk):
+                base = _uni(dst)
+                for i in range(int(hi, 16) - int(lo, 16) + 1):
+                    m[int(lo, 16) + i] = base[:-1] + chr(ord(base[-1]) + i)
+        for blk in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+            for src, dst in re.findall(r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>", blk):
+                m[int(src, 16)] = _uni(dst)
+        if not m or not any(ord(c) in FIX_UNI for v in m.values() for c in v):
+            continue
+        pairs = [(k, "".join(FIX_UNI.get(ord(c), c) for c in v)) for k, v in sorted(m.items())]
+        body = "".join(f"{len(chunk)} beginbfchar\n" + "".join(f"<{k:04x}> <{v.encode('utf-16-be').hex()}>\n" for k, v in chunk) + "endbfchar\n"
+                       for chunk in (pairs[i:i + 100] for i in range(0, len(pairs), 100)))
+        head, tail = cmap.split("endcodespacerange", 1)[0] + "endcodespacerange\n", "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+        doc.update_stream(ref, (head + body + tail).encode("latin-1"))
+
+
+def _p_border(p, side: str, size_pt: float, color: str, space: int = 1) -> None:
+    ppr = p._p.get_or_add_pPr()
+    bdr = ppr.find(qn("w:pBdr"))
+    if bdr is None:
+        bdr = OxmlElement("w:pBdr")
+        ppr.append(bdr)
+    el = OxmlElement(f"w:{side}")
+    for k, val in (("val", "single"), ("sz", str(int(size_pt * 8))), ("space", str(space)), ("color", color.lstrip("#"))):
+        el.set(qn(f"w:{k}"), val)
+    bdr.append(el)
+
+
+def _p_shade(p, fill: str) -> None:
+    el = OxmlElement("w:shd")
+    for k, val in (("val", "clear"), ("color", "auto"), ("fill", fill.lstrip("#"))):
+        el.set(qn(f"w:{k}"), val)
+    p._p.get_or_add_pPr().append(el)
+
+
 def _docx(r: dict, path: Path) -> None:
-    m, b = r["meta"], r["basics"]
+    """The Word twin of each design: same header treatment, heading style, right-aligned dates (a right tab stop),
+    real bullets and Heading styles, so it stays ATS-friendly."""
+    m, b, t = r["meta"], r["basics"], r["meta"]["template"]
+    size, accent = float(m["size"]), m["accent"]
+    font = OLD_FONTS.get(m["font"], m["font"])
+    rgb = lambda h: RGBColor.from_string(h.lstrip("#").upper())  # noqa: E731
     d = docx.Document()
+    sec = d.sections[0]
+    sec.page_width, sec.page_height = Mm(210), Mm(297)
+    mx, my = MARGINS[t]
+    sec.left_margin = sec.right_margin = Pt(mx)
+    sec.top_margin = sec.bottom_margin = Pt(my)
+    width = Mm(210) - Pt(2 * mx)
     st = d.styles["Normal"]
-    st.font.name = {"Inter": "Calibri", "Roboto": "Arial"}.get(m["font"], "Georgia")
-    st.font.size = Pt(float(m["size"]))
-    accent = RGBColor.from_string(m["accent"][1:].upper())
+    st.font.name, st.font.size = font, Pt(size)
+    if st.element.rPr is not None and st.element.rPr.rFonts is not None:
+        st.element.rPr.rFonts.set(qn("w:eastAsia"), font)
+    st.paragraph_format.space_after, st.paragraph_format.line_spacing = Pt(0), 1.1 * float(m["spacing"])
+    centred = t in ("classic", "elegant")
 
-    def head(text, level):
-        hd = d.add_heading(text, level)
-        for run in hd.runs:
-            run.font.color.rgb = accent
-    joined = lambda *xs: ", ".join(x for x in xs if x)  # noqa: E731
-    dates = lambda x: " – ".join(v for v in (x.get("startDate"), x.get("endDate")) if v)  # noqa: E731
-    head(b["name"] or "Your Name", 0)
+    def para(text="", *, bold=False, italic=False, color=None, pt=None, align=None, caps=False, after=0.0, style=None):
+        p = d.add_paragraph(style=style)
+        p.paragraph_format.space_after = Pt(after)
+        if align:
+            p.alignment = align
+        if text:
+            run = p.add_run(text)
+            run.bold, run.italic, run.font.all_caps = bold, italic, caps
+            if color:
+                run.font.color.rgb = rgb(color)
+            if pt:
+                run.font.size = Pt(pt)
+        return p
+    # header
+    ink = "#ffffff" if t == "modern" else accent if t == "compact" else "#1f2328"
+    align = WD_ALIGN_PARAGRAPH.CENTER if centred else None
+    contact = SEPARATORS[t].join(c for c in [b["email"], b["phone"], ", ".join(x for x in (b["location"].get("city"), b["location"].get("countryCode")) if x),
+                                            bare(b["url"]), *[bare(p["url"]) for p in b["profiles"]]] if c)
+    lines = [para(b["name"] or "Your Name", bold=t != "elegant", color=ink, pt=size * (2.4 if t == "elegant" else 2.2 if t != "compact" else 2.0),
+                  align=align)]
     if b["label"]:
-        d.add_paragraph(b["label"])
-    d.add_paragraph(" | ".join(c for c in [b["email"], b["phone"], b["location"].get("city"), b["url"],
-                                           *[p["url"] for p in b["profiles"]]] if c))
+        lines.append(para(b["label"], italic=t == "elegant", bold=t == "modern", color="#ffffff" if t == "modern" else accent if t != "compact" else "#57606a",
+                          pt=size * 1.15, align=align))
+    lines.append(para(contact, color=_mix(accent, "#ffffff", 0.8) if t == "modern" else "#57606a", pt=size * 0.92, align=align, after=10))
+    if t == "modern":
+        for p in lines:
+            _p_shade(p, accent)
+    elif t == "compact":
+        _p_border(lines[-1], "bottom", 2, accent, 4)
+    elif t == "elegant":
+        _p_border(lines[-1], "bottom", 0.75, accent, 6)
 
-    def item(title, when, lines):
-        p = d.add_paragraph()
+    def head(text):
+        hd = d.add_heading(level=1)
+        hd.paragraph_format.space_before, hd.paragraph_format.space_after = Pt(12 * float(m["spacing"])), Pt(4)
+        if t == "elegant":
+            hd.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = hd.add_run(text)
+        run.font.name, run.font.all_caps, run.bold = font, t != "classic", t != "elegant"
+        run.font.size = Pt(size * (1.0 if t == "compact" else 1.15))
+        run.font.color.rgb = rgb("#1f2328" if t == "classic" else accent)
+        if t == "classic":
+            _p_border(hd, "bottom", 1.5, "#1f2328")
+        elif t == "modern":
+            _p_shade(hd, _mix(accent, "#ffffff", 0.9))
+            _p_border(hd, "left", 3, accent, 4)
+        elif t == "compact":
+            _p_border(hd, "bottom", 0.5, "#d0d7de")
+
+    def item(title, when, subline, lines):
+        p = para(after=0)
+        p.paragraph_format.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
         p.add_run(title).bold = True
         if when:
-            p.add_run(f" · {when}")
+            run = p.add_run("\t" + when)
+            run.italic = t == "elegant"
+            run.font.color.rgb = rgb(accent if t == "modern" else "#57606a")
+        if subline:
+            para(subline, italic=t in ("classic", "elegant"), color="#57606a")
         for ln in lines:
             if ln:
-                d.add_paragraph(ln, style="List Bullet")
-    for sec in m["sections"]:
-        if sec == "summary":
+                para(ln, style="List Bullet")
+        d.paragraphs[-1].paragraph_format.space_after = Pt(6 * float(m["spacing"]))
+    joined = lambda *xs, s=", ": s.join(x for x in xs if x)  # noqa: E731
+    dates = lambda x: " – ".join(v for v in (x.get("startDate"), x.get("endDate")) if v)  # noqa: E731
+    for s in m["sections"]:
+        if s == "summary":
             if b["summary"]:
-                head("Summary", 1)
-                d.add_paragraph(b["summary"])
+                head("Summary")
+                para(b["summary"])
             continue
-        if not r.get(sec):
+        if not r.get(s):
             continue
-        head(HEADINGS[sec], 1)
-        for x in r[sec]:
-            if sec == "work":
-                item(joined(x["position"], x["name"]), dates(x), ([x["summary"]] if x["summary"] else []) + x["highlights"])
-            elif sec == "projects":
-                item(x["name"], x["url"], [x["description"], *x["highlights"], "Tools: " + ", ".join(x["keywords"]) if x["keywords"] else ""])
-            elif sec == "education":
-                item(joined(joined(x["studyType"], x["area"]), x["institution"]), dates(x), [x["score"], *x["courses"]])
-            elif sec == "skills":
-                d.add_paragraph(("" if x["name"].lower() in ("skills", "") else x["name"] + ": ") + ", ".join(x["keywords"]))
-            elif sec == "certificates":
-                d.add_paragraph(joined(x["name"], x["issuer"], x["date"]))
-            elif sec == "languages":
-                d.add_paragraph(joined(x["language"], x["fluency"]))
+        head(HEADINGS[s])
+        for x in r[s]:
+            if s == "work":
+                title, sub = ((joined(x["position"], x["name"], s=" — "), x["location"]) if t == "compact"
+                              else (x["position"] or x["name"], joined(x["name"] if x["position"] else "", x["location"])))
+                item(title, dates(x), sub, ([x["summary"]] if x["summary"] else []) + x["highlights"])
+            elif s == "projects":
+                item(x["name"], dates(x), bare(x["url"]), [x["description"], *x["highlights"], "Tools: " + ", ".join(x["keywords"]) if x["keywords"] else ""])
+            elif s == "education":
+                degree = joined(x["studyType"], x["area"], s=" in ")
+                title, sub = ((joined(degree, x["institution"], s=" — "), "") if t == "compact"
+                              else (degree or x["institution"], x["institution"] if degree else ""))
+                item(title, dates(x), sub, [x["score"], *x["courses"]])
+            else:
+                p = para(after=1.5)
+                lead, rest = {"skills": ("" if x.get("name", "").lower() in ("skills", "") else x["name"] + ": ", ", ".join(k for k in x.get("keywords", []) if k)),
+                              "certificates": (x.get("name", ""), ", " + joined(x.get("issuer", ""), x.get("date", "")) if x.get("issuer") or x.get("date") else ""),
+                              "languages": (x.get("language", ""), " — " + x["fluency"] if x.get("fluency") else "")}[s]
+                if lead:
+                    p.add_run(lead).bold = True
+                p.add_run(rest)
+    d.core_properties.title, d.core_properties.author = f"{b['name'] or 'Resume'} – Resume", b["name"]
     d.save(path)
 
 

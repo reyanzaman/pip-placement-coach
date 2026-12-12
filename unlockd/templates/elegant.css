@@ -1,14 +1,13 @@
-/* elegant: centred header, spaced small-caps headings, thin rules */
-body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #222; }
-.head { text-align: center; }
-h1 { font-size: ${h1}pt; margin: 0; letter-spacing: 1pt; font-weight: normal; }
-.label { margin: 0; font-style: italic; color: #444; }
-.contact { margin: 3pt 0 0 0; color: #444; }
-h2 { font-size: ${h2}pt; margin: ${gap}pt 0 3pt 0; letter-spacing: 1.5pt; text-transform: uppercase; font-weight: normal;
-     color: $accent; border-bottom: 0.5px solid $accent; padding-bottom: 1pt; }
-.item { margin: 0 0 ${half}pt 0; }
-.row { margin: 0; }
-.date { color: #555; font-style: italic; }
-ul { margin: 1pt 0 0 0; padding-left: 14pt; }
-li { margin: 0; }
-p { margin: 1pt 0; }
+/* Elegant: a quiet serif layout. Large name set light, italic headline, one fine accent rule under
+   the header, centred light headings with no rules. For arts, education, hospitality and research. */
+body { color: #2b2b2b; }
+.head { text-align: center; padding-bottom: 8pt; border-bottom: 0.75pt solid $accent; }
+h1 { font-size: ${s240}pt; line-height: 1.1; font-weight: normal; color: #1c1c1c; }
+.label { font-size: ${s115}pt; font-style: italic; color: $accent; margin-top: 2pt; }
+.contact { font-size: ${s92}pt; color: #555555; margin-top: 6pt; }
+h2 { font-size: ${s115}pt; font-weight: normal; text-transform: uppercase; text-align: center; color: $accent;
+     margin: ${sec}pt 0 ${half}pt 0; }
+.t { font-weight: bold; color: #1c1c1c; }
+.sub { font-style: italic; color: #555555; }
+.date { font-style: italic; color: #555555; }
+.summary { text-align: center; font-style: italic; }

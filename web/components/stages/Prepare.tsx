@@ -4,17 +4,39 @@ import { useEffect, useMemo, useState } from "react";
 import { api, asState } from "@/lib/api";
 import { spring, stagger } from "@/lib/motion";
 import { usePip } from "@/lib/store";
-import type { CheckpointResult, QuizQuestion, Slide } from "@/lib/types";
+import type { CheckpointResult, Course, QuizQuestion, Slide } from "@/lib/types";
 import { speak, stopSpeaking } from "@/lib/voice";
-import { CAST, Classroom } from "../graphics/Classroom";
+import { CAST, Classroom, castName, type CastNames } from "../graphics/Classroom";
 import { FitRing } from "../graphics/FitRing";
 import { Button } from "../ui/Button";
 import { ComingOnline } from "../ui/ComingOnline";
+import { Select, StepLoader, useCycle, Working, type LoadStep } from "../ui/Controls";
 import { CountUp } from "../ui/CountUp";
 import { Icon } from "../ui/Icon";
 
+/** The real phases of a course build, as a checklist (OpenMAIC: connect → outline → scenes; fallback: slides). */
+function courseSteps(c: Course, names?: CastNames): LoadStep[] {
+  const order = ["connect", "outline", "scenes", "ready"];
+  const at = Math.max(0, order.indexOf(c.phase || "connect"));
+  const st = (i: number): LoadStep["state"] => (i < at ? "done" : i === at ? "doing" : "todo");
+  if (c.source === "pip" || c.phase === "slides") {
+    return [
+      { label: "Classroom service", detail: c.notice || "Not available right now", state: "error" },
+      { label: `${castName("maya", names)} writes the slides`, detail: c.message, state: c.status === "succeeded" ? "done" : "doing" },
+      { label: "Narration and checkpoints", state: c.status === "succeeded" ? "done" : "todo" },
+    ];
+  }
+  const scene = c.total ? `Scene ${Math.min((c.scenes ?? 0) + 1, c.total)} of ${c.total}` : "Slides, quizzes, a simulation and a debate";
+  return [
+    { label: "Connecting and seating your class", detail: at === 0 ? c.message : `${castName("maya", names)}, ${names?.arif ?? "Arif"}, ${names?.lin ?? "Lin"} and ${names?.sam ?? "Sam"}`, state: st(0) },
+    { label: "Writing the course outline", detail: at === 1 ? c.message : undefined, state: st(1) },
+    { label: "Building scenes", detail: at === 2 ? scene : undefined, state: st(2) },
+    { label: "Opening your classroom", state: st(3) },
+  ];
+}
+
 /** Pip's built-in mini course (used when OpenMAIC isn't available): slides with spoken narration. */
-function SlidePlayer({ slides, onSpeaker }: { slides: Slide[]; onSpeaker: (id: string | null) => void }) {
+function SlidePlayer({ slides, onSpeaker, names }: { slides: Slide[]; onSpeaker: (id: string | null) => void; names?: CastNames }) {
   const [i, setI] = useState(0);
   const [dir, setDir] = useState(1);
   const [talking, setTalking] = useState(false);
@@ -41,7 +63,7 @@ function SlidePlayer({ slides, onSpeaker }: { slides: Slide[]; onSpeaker: (id: s
           </motion.div>
         </AnimatePresence>
       </div>
-      <details className="small"><summary style={{ cursor: "pointer", minHeight: 32 }}>Narration (Counsellor Maya)</summary><p style={{ marginTop: 8 }}>{s.narration}</p></details>
+      <details className="small"><summary style={{ cursor: "pointer", minHeight: 32 }}>Narration ({castName("maya", names)})</summary><p style={{ marginTop: 8 }}>{s.narration}</p></details>
       <div className="row spread">
         <div className="row tight">
           <Button icon aria-label="Previous slide" disabled={i === 0} onClick={() => goTo(i - 1)}><Icon name="back" /></Button>
@@ -60,21 +82,26 @@ function Checkpoint({ skill, score, onDone }: { skill: string; score?: number; o
   const [qs, setQs] = useState<QuizQuestion[] | null>(null);
   const [ans, setAns] = useState<Record<number, string>>({});
   const [result, setResult] = useState<{ score: number; feedback?: CheckpointResult["feedback"] } | null>(score != null ? { score } : null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "quiz" | "grade">("");
+  const [err, setErr] = useState("");
   const off = notReady.has("/api/v2/quiz") || notReady.has("/api/v2/checkpoint");
+  const writing = useCycle([`Writing questions about ${skill}…`, "Checking each answer key…", "Adding an interview-style question…"], busy === "quiz", 2600);
+  const grading = useCycle(["Marking your multiple-choice answers…", "Grading your written answer…", "Writing feedback…"], busy === "grade", 2400);
 
   const start = async () => {
-    setBusy(true);
-    const r = await act(() => api.quiz(skill));
-    setBusy(false);
+    setBusy("quiz"); setErr("");
+    const r = await act(() => api.quiz(skill), { onError: (m) => setErr(`Couldn't write the quiz. ${m}`) });
+    setBusy("");
     if (r) { setQs(r.questions); setAns({}); setResult(null); }
   };
   const submit = async () => {
     if (!qs) return;
     const before = state?.analysis?.summary.avg_now ?? 0;
-    setBusy(true);
-    const r = await act(() => api.checkpoint(skill, qs.map((q, i) => ({ q: q.q, a: ans[i] ?? "" }))));
-    setBusy(false);
+    setBusy("grade"); setErr("");
+    // On failure the quiz and the user's answers stay on screen; only the message changes.
+    const r = await act(() => api.checkpoint(skill, qs.map((q, i) => ({ q: q.q, a: ans[i] ?? "" }))),
+      { onError: (m) => setErr(`Couldn't grade it. ${m} Your answers are kept.`) });
+    setBusy("");
     if (r) {
       setResult({ score: r.result?.score ?? r.course?.checkpoints?.[skill] ?? 0, feedback: r.result?.feedback });
       setQs(null);
@@ -108,7 +135,7 @@ function Checkpoint({ skill, score, onDone }: { skill: string; score?: number; o
                 ))}
               </ul>
             )}
-            <Button size="sm" onClick={start} disabled={busy || off}>Retake</Button>
+            {busy === "quiz" ? <Working label={writing} /> : <Button size="sm" onClick={start} disabled={!!busy || off}>Retake</Button>}
           </motion.div>
         ) : qs ? (
           <motion.div key="q" className="stack" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -124,21 +151,26 @@ function Checkpoint({ skill, score, onDone }: { skill: string; score?: number; o
                 )}
               </fieldset>
             ))}
-            <Button variant="primary" onClick={submit} disabled={busy}>{busy ? <span className="spin" aria-hidden /> : null}Submit for grading</Button>
+            {busy === "grade" ? <Working label={grading} /> : (
+              <Button variant="primary" onClick={submit}>{err ? "Submit again" : "Submit for grading"}</Button>
+            )}
           </motion.div>
         ) : off ? (
           <p className="small" key="off">Checkpoint quizzes are coming online.</p>
         ) : (
           <motion.div key="s" className="row spread"><span className="small">A short AI-graded quiz. 70+ proves the skill.</span>
-            <Button size="sm" onClick={start} disabled={busy}>{busy ? <span className="spin" aria-hidden /> : null}Take checkpoint</Button></motion.div>
+            {busy === "quiz" ? <Working label={writing} /> : <Button size="sm" onClick={start}>{err ? "Try again" : "Take checkpoint"}</Button>}</motion.div>
         )}
       </AnimatePresence>
+      {err && <p className="small" role="alert" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {err}</p>}
     </article>
   );
 }
 
 export function Prepare() {
   const { state, act, notReady, go } = usePip();
+  const [starting, setStarting] = useState(false);
+  const [startErr, setStartErr] = useState("");
   const prepJobs = useMemo(() => Object.entries(state?.plan ?? {}).filter(([, c]) => c === "prepare").map(([id]) => id), [state?.plan]);
   const byId = useMemo(() => Object.fromEntries((state?.jobs ?? []).map((j) => [j.id, j])), [state?.jobs]);
   const [jobId, setJobId] = useState(state?.course?.job_id || prepJobs[0] || "");
@@ -146,6 +178,10 @@ export function Prepare() {
   const [talker, setTalker] = useState<string | null>(null); // who the slide narration voices
   const [rise, setRise] = useState<{ from: number; to: number } | null>(null);
   const course = state?.course;
+  const names = course?.cast;
+  const needCast = !names && Object.values(state?.plan ?? {}).includes("prepare");
+  // Draw this user's local cast once, so the page shows the people who will teach the course.
+  useEffect(() => { if (needCast) void act(() => api.courseCast(), { quiet: true, onError: () => {} }); }, [needCast, act]);
   const isLocal = typeof window !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
   const live = course?.status === "running" || course?.status === "queued" || course?.status === "succeeded";
   useEffect(() => {
@@ -174,11 +210,11 @@ export function Prepare() {
         <div className="stack" style={{ gap: 12 }}>
           <span className="eyebrow">Step 4 · Prepare</span>
           <h1 className="display">Your classroom</h1>
-          <p className="lead">A short course built from your gaps, taught by Counsellor Maya with candidates Arif and Lin, and reviewed by Sam. Checkpoints prove each skill and lift your chances.</p>
+          <p className="lead">A short course built from your gaps, taught by {castName("maya", names)} with candidates {names?.arif ?? "Arif"} and {names?.lin ?? "Lin"}, and reviewed by {names?.sam ?? "Sam"}. Checkpoints prove each skill and lift your chances.</p>
         </div>
         <div aria-live="polite">
-          <Classroom speaking={talker ?? speaker} />
-          {(talker ?? speaker) && <p className="tiny" style={{ textAlign: "center" }}>{CAST.find((c) => c.id === (talker ?? speaker))?.name} is speaking</p>}
+          <Classroom speaking={talker ?? speaker} names={names} />
+          {(talker ?? speaker) && <p className="tiny" style={{ textAlign: "center" }}>{castName((talker ?? speaker)!, names)} is speaking</p>}
         </div>
       </div>
 
@@ -192,15 +228,17 @@ export function Prepare() {
           <div className="row spread">
             <h2 id="course-h" className="h4">Course</h2>
             {prepJobs.length > 1 && (
-              <select className="select" style={{ width: "auto" }} aria-label="Course for job" value={jobId} onChange={(e) => setJobId(e.target.value)}>
-                {prepJobs.map((id) => <option key={id} value={id}>{byId[id]?.title ?? id} · {byId[id]?.company}</option>)}
-              </select>
+              <div style={{ minWidth: 240, maxWidth: 380 }}>
+                <Select label="Course for job" value={jobId} onChange={setJobId} compact disabled={course?.status === "running" || course?.status === "queued"}
+                  options={prepJobs.map((id) => ({ value: id, label: `${byId[id]?.title ?? id} · ${byId[id]?.company ?? ""}` }))} />
+              </div>
             )}
           </div>
           {off ? <ComingOnline what="The classroom" /> : course?.status === "succeeded" && !course.url && course.slides?.length ? (
             <div className="stack">
-              <p className="small">{course.message || "Pip's mini course"}{course.source ? ` · ${course.source}` : ""}</p>
-              <SlidePlayer slides={course.slides} onSpeaker={setTalker} />
+              {course.notice && <p className="small" role="note" style={{ color: "var(--amber-ink)" }}><Icon name="alert" size={14} /> {course.notice}</p>}
+              <p className="small">{course.message || "Pip's mini course"}</p>
+              <SlidePlayer slides={course.slides} onSpeaker={setTalker} names={names} />
             </div>
           ) : course?.status === "succeeded" && (course.embed_url || course.url) ? (
             <div className="stack">
@@ -214,14 +252,25 @@ export function Prepare() {
               )}
             </div>
           ) : course && (course.status === "running" || course.status === "queued") ? (
-            <div className="stack" role="status" aria-live="polite">
-              <div className="row spread small"><span>{course.message || "Maya is writing your lessons…"} <span className="tiny">(usually 1–3 minutes)</span></span><b className="num">{Math.round(course.progress)}%</b></div>
-              <div className="progress"><motion.i initial={{ scaleX: 0 }} animate={{ scaleX: Math.max(0.03, course.progress / 100) }} transition={spring} /></div>
-            </div>
+            <StepLoader title={`Building your ${byId[course.job_id ?? ""]?.company ?? ""} course`.replace("  ", " ")} steps={courseSteps(course, names)}
+              note={<span className="small">Usually 1–3 minutes{course.total ? ` · ${Math.round(course.progress)}%` : ""}. You can take the checkpoints below meanwhile.</span>} />
           ) : (
-            <div className="row spread">
-              <p className="small" style={{ maxWidth: 520 }}>{course?.status === "failed" ? `The last attempt failed${course.message ? `: ${course.message}` : ""}. Try again.` : `Covers ${gapSkills.length ? gapSkills.map(nice).join(", ") : "your gaps"} for ${byId[jobId]?.company ?? "this job"}.`}</p>
-              <Button variant="primary" size="lg" disabled={!jobId} onClick={() => act(() => api.course(jobId))}><Icon name="play" />Start my course</Button>
+            <div className="stack">
+              {(course?.status === "failed" || startErr || (course?.status === "succeeded" && !course.url && !course.slides?.length)) && (
+                <p className="small" role="alert" style={{ color: "var(--amber-ink)" }}>
+                  <Icon name="alert" size={14} /> {startErr || (course?.status === "failed" ? `The course couldn't be built: ${course.message || "unknown problem"}.` : "The last course came back empty.")} Press Start to try again.
+                </p>
+              )}
+              <div className="row spread">
+                <p className="small" style={{ maxWidth: 520 }}>{`Covers ${gapSkills.length ? gapSkills.map(nice).join(", ") : "the skills this job values most"} for ${byId[jobId]?.company ?? "this job"}.`}</p>
+                {starting ? <Working label="Sending your gaps to the classroom…" /> : (
+                  <Button variant="primary" size="lg" disabled={!jobId} onClick={async () => {
+                    setStarting(true); setStartErr("");
+                    await act(() => api.course(jobId), { onError: (m) => setStartErr(`Couldn't start the course. ${m}`) });
+                    setStarting(false);
+                  }}><Icon name="play" />{course?.status === "failed" || startErr ? "Try again" : "Start my course"}</Button>
+                )}
+              </div>
             </div>
           )}
         </section>

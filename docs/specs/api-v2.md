@@ -71,7 +71,7 @@ This is JSON Resume (jsonresume.org schema) with a design block:
  "education": [{"institution": "", "studyType": "", "area": "", "startDate": "", "endDate": "", "score": ""}],
  "projects": [{"name": "", "description": "", "url": "", "highlights": [""], "keywords": [""]}],
  "skills": [{"name": "", "keywords": [""]}], "certificates": [], "languages": [{"language": "", "fluency": ""}],
- "meta": {"template": "classic|modern|compact|elegant", "accent": "#1d4ed8", "font": "Inter|Georgia|Roboto|Source Serif",
+ "meta": {"template": "classic|modern|compact|elegant", "accent": "#1d4ed8", "font": "Georgia|Garamond|Times New Roman|Arial|Segoe UI|Trebuchet MS",
           "size": 10.5, "spacing": 1.0, "sections": ["summary", "work", "projects", "education", "skills"],
           "job_id": ""}}
 ```
@@ -96,6 +96,7 @@ This is JSON Resume (jsonresume.org schema) with a design block:
 | `POST /api/v2/select` | `{id, job_ids}` | builds the Analysis; stage → `analysis` |
 | `POST /api/v2/plan` | `{id, choices: {job_id: "apply" \| "prepare"}}` | jobs set to "prepare" go through course → projects; stage → `prepare`, or `cv` if all are "apply" |
 | `POST /api/v2/course` | `{id, job_id}` | starts OpenMAIC generation for that job's gaps (falls back to Pip's built-in mini-course when OpenMAIC is unreachable) |
+| `POST /api/v2/course/cast` | `{id}` | picks (once per session) the random, region-matched classroom cast: counsellor, classmates and reviewer; returns the state |
 | `POST /api/v2/checkpoint` | `{id, skill, answers: [{q, a}]}` | AI-graded checkpoint quiz; stores a score in `course.checkpoints`; a score of 70+ marks the skill as proven ("Pip course checkpoint") |
 | `POST /api/v2/quiz` | `{id, skill}` | returns `{questions: [{q, kind: "mcq\|short", options?}]}` for a checkpoint |
 | `POST /api/v2/projects/publish` | `{id, project_id, token, repo, private}` | creates a GitHub repo with README, starter code and a Pages site; adds the evidence; rescoring |
@@ -124,19 +125,23 @@ The user and three AI rivals with similar profiles answer the same four question
  "questions": [{"kind": "behavioural|technical|situational|why", "text": ""}],
  "turn": 0, "status": "answering|judging|done",
  "rounds": [{"q": {...}, "answers": {"user": "", "rival_strong": "", "rival_peer": "", "rival_talker": ""},
-             "delivery": {"spoken": true, "words": 80, "fillers": 2, "wpm": 140, "pace": "good"}}],
+             "delivery": {"spoken": true, "words": 80, "fillers": 2, "wpm": 140, "pace": "good"},
+             "probes": {"rival_peer": {"q": "", "a": ""}}, "asks": [{"to": "rival_strong", "q": "", "a": ""}],
+             "challenge": {"from": "rival_talker", "q": "", "a": null, "status": "running|ready|error"}}],
  "result": {"winner": "Wei Ming", "you_won": false, "rank": 4, "market_note": "",
             "board": [{"key": "", "name": "", "you": false, "total": 87.5,
                        "criteria": [{"key": "content|fit|technical|communication", "label": "", "score": 9}],
-                       "strength": "", "weakness": ""}],
+                       "strength": "", "weakness": "", "notes": ["one line per question"], "tips": ["", "", ""]}],
             "why": [{"vs": "Aishah", "you": false, "margin": 9.5, "edges": ["Answer quality: 9 vs 8"]}]}}
 ```
 
 | Route | Body | Effect |
 |---|---|---|
-| `POST /api/v2/arena/start` | `{id, job_id}` | builds the rivals, the interviewer and 4 questions (about 7 s) |
-| `POST /api/v2/arena/answer` | `{id, answer, seconds?, spoken?}` | the user's answer to the current question. `seconds` comes from the speech recogniser (start to final result). Rivals answer the same question. After question 4 the result is judged |
-| `POST /api/v2/arena/judge` | `{id}` | retries the judging when status is stuck at `judging` because the AI was busy (503) |
+| `POST /api/v2/arena/start` | `{id, job_id}` | builds the rivals, the interviewer and 4 questions (about 7 s). Names, genders, voices and personas (`persona: {vibe, traits}`) are drawn in code from per-country pools; `est_minutes` is computed |
+| `POST /api/v2/arena/answer` | `{id, answer, seconds?, spoken?, probed?}` | the user's answer to the current question. Rivals' answers were prepared in the background when the question was shown, so they come back at once. A vague first answer may instead return `{probe}` (the interviewer cuts in, decided in code, at most 2 per interview); resend with `probed: true`. After the last question status is `judging`. Already finished: returns the state with `finished: true` |
+| `POST /api/v2/arena/ask` | `{id, key, question}` | the user questions a rival about the latest round (once per rival per round, 3 per interview); the reply joins that rival's transcript for the blind judge |
+| `POST /api/v2/arena/reply` | `{id, answer}` | the user's reply when a rival questioned them (`rounds[i].challenge`, ~15% of interviews, code-decided); empty = declined |
+| `POST /api/v2/arena/judge` | `{id}` | the verdict once status is `judging` (called by the page after the last round; safe to retry on 503) |
 | `GET /api/v2/arena?id` | – | `{arena}` |
 
 A 503 response means the AI service is busy. The UI keeps the typed answer and offers "Send again".

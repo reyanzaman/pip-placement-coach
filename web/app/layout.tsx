@@ -1,6 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import "@copilotkit/react-core/v2/styles.css";
 import "./globals.css";
+import "./styles/controls.css";
+import "./styles/shell.css";
+import "./styles/cv.css";
+import "./styles/interview.css";
+import "./styles/prepare.css";
 
 export const metadata: Metadata = {
   title: "Pip · your AI career agent",
@@ -12,9 +17,15 @@ export const viewport: Viewport = {
   themeColor: [{ media: "(prefers-color-scheme: light)", color: "#f5f5f7" }, { media: "(prefers-color-scheme: dark)", color: "#0d0d12" }],
 };
 
+const THEME_BOOT = `try{var t=localStorage.getItem("pip-theme");if(t!=="light"&&t!=="dark")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme="light"}`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        {/* Set the theme before first paint: the saved choice, else the system setting. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+      </head>
       <body>{children}</body>
     </html>
   );

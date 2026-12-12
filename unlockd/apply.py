@@ -68,7 +68,8 @@ def prepare_one(S: dict, jid: str) -> None:
     e = step(S, "application_pack", f"Preparing {job['company']}")
     r = agent._one_pack(S, jid)  # v1: tailored CV + cover letter with the no-invention check + email draft
     if r.get("error"):
-        app.update(status="failed", error=str(r["error"])[:200])
+        print("[apply] pack failed:", str(r["error"])[:200], flush=True)
+        app.update(status="failed", error=PACK_FAILED)
         e.update(state="error", summary=str(r["error"])[:120])
         return
     pack = next(c for c in reversed(S["cards"]) if c["type"] == "pack" and c["job"]["id"] == jid)
@@ -89,16 +90,21 @@ def prepare_one(S: dict, jid: str) -> None:
     e.update(state="done", summary=f"CV ATS {pack.get('ats')}/100" + (f", {pack['removed']} unproven line(s) removed" if pack.get("removed") else ""))
 
 
+PACK_FAILED = "Pip couldn't draft this pack just now (the AI was slow or busy). Press Draft again."
+
+
 def run_prepare(S: dict, ids: list[str]) -> None:
     def one(jid):
         for attempt in (1, 2):  # one passing overload (503) must not lose this job's pack
             try:
                 return prepare_one(S, jid)
-            except llm.BudgetExceeded:
+            except llm.BudgetExceeded as ex:
+                S["v2"]["applications"].setdefault(jid, {}).update(status="failed", error=str(ex))
                 raise
             except Exception as ex:
+                print("[apply] pack failed:", type(ex).__name__, str(ex)[:200], flush=True)
                 if attempt == 2:
-                    S["v2"]["applications"].setdefault(jid, {}).update(status="failed", error=f"{type(ex).__name__}: {str(ex)[:150]}")
+                    S["v2"]["applications"].setdefault(jid, {}).update(status="failed", error=PACK_FAILED)
                 time.sleep(3)
     with ThreadPoolExecutor(max_workers=3) as ex:  # ponytail: 3 at once, like v1, under the free tier's rate limit
         list(ex.map(one, ids))
@@ -267,9 +273,10 @@ def _pick_option(options: list[str], value: str) -> str | None:
     return None
 
 
-def fill_page(page, data: dict, shot, log) -> dict:
+def fill_page(page, data: dict, shot, log, phase=lambda p: None) -> dict:
     """Open form on `page` -> fill what Pip knows, upload the CV, find (never press) the submit button.
-    Returns {"status": "awaiting_approval"|"manual", "filled": n}."""
+    Returns {"status": "awaiting_approval"|"manual", "filled": n}. `phase` hears "find" and "fill" as the work moves on."""
+    phase("find")
     def blockers():
         b = {"password": False, "captcha": False, "login": False}
         for fr in page.frames:
@@ -303,6 +310,8 @@ def fill_page(page, data: dict, shot, log) -> dict:
     if not real:
         log("No application form found on this page. Use the email draft or apply on the site yourself.")
         return {"status": "manual", "filled": 0, "page": page}
+    phase("fill")
+    log(f"Found the form: filling {len(real)} field(s)")
     filled, left = 0, []
     for f in real:
         got = field_value(f["label"], f["type"], data)
@@ -341,6 +350,25 @@ def fill_page(page, data: dict, shot, log) -> dict:
     return {"status": "awaiting_approval", "filled": filled, "page": page, "frame": frame}
 
 
+FIX_BROWSER = ("Pip's browser isn't installed on this laptop. On the host, in PowerShell in the project folder, run: "
+               "$env:PLAYWRIGHT_BROWSERS_PATH='data\\ms-playwright'; .venv\\Scripts\\python -m playwright install chromium")
+MANUAL = " Your pack is ready below: copy the letter and answers and apply on the site yourself."
+
+
+def fill_error(ex: Exception) -> str:
+    """A plain-language reason auto-fill stopped, with what to do next (never a traceback)."""
+    t = f"{type(ex).__name__} {ex}"
+    if "Executable doesn't exist" in t or "playwright install" in t:
+        return FIX_BROWSER
+    if "Timeout" in t:
+        return "The job site took too long to respond." + MANUAL
+    if re.search(r"ERR_(NAME|CONNECTION|INTERNET|ADDRESS|TIMED|SSL|CERT)|net::", t):
+        return "Pip couldn't open the job site (it may be down or blocking automated browsers)." + MANUAL
+    if "Target page, context or browser has been closed" in t or "Target closed" in t:
+        return "The job site closed the browser window." + MANUAL
+    return "Auto-fill couldn't finish on this site." + MANUAL
+
+
 def _public(url: str) -> bool:
     try:
         host = urllib.parse.urlparse(url).hostname or ""
@@ -361,6 +389,9 @@ class Filler(threading.Thread):
     def log(self, msg: str) -> None:
         self.app["log"].append(msg)
 
+    def phase(self, p: str) -> None:
+        self.app["phase"] = p
+
     def shot(self, page) -> None:
         self.n += 1
         slug = re.sub(r"[^a-z0-9]+", "-", self.jid.lower())[:40]
@@ -378,24 +409,31 @@ class Filler(threading.Thread):
         from playwright.sync_api import sync_playwright
         try:
             with sync_playwright() as pw:
+                self.phase("launch")
                 browser = pw.chromium.launch(headless=True)
                 try:
                     page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-GB")
                     page.set_default_timeout(15000)
+                    self.phase("open")
                     page.goto(self.url, wait_until="domcontentloaded", timeout=45000)
                     page.wait_for_timeout(2000)
                     self.log("Opened the listing")
                     self.shot(page)
-                    r = fill_page(page, self.data, self.shot, self.log)
+                    r = fill_page(page, self.data, self.shot, self.log, self.phase)
                     self.app["status"] = r["status"]
                     if r["status"] == "awaiting_approval":
+                        self.phase("approval")
                         self._wait(r)
+                    else:  # sign-in, CAPTCHA or no form: the pack below is ready to copy by hand
+                        self.app["error"] = self.app["log"][-1]
                 finally:
                     browser.close()
         except Exception as ex:
-            self.app.update(status="failed", error=f"{type(ex).__name__}: {str(ex)[:160]}")
-            self.log(f"Auto-fill stopped: {type(ex).__name__}")
+            print("[apply] auto-fill failed:", type(ex).__name__, str(ex)[:200], flush=True)
+            self.app.update(status="failed", error=fill_error(ex))
+            self.log(f"Auto-fill stopped: {fill_error(ex)}")
         finally:
+            self.app["phase"] = ""
             _runners.pop((self.S["id"], self.jid), None)
 
     def _wait(self, r: dict) -> None:
@@ -417,7 +455,8 @@ class Filler(threading.Thread):
             self.app["submitted_at"] = time.strftime("%Y-%m-%d %H:%M")
             self.log("Submitted after your approval")
         except Exception as ex:
-            self.app.update(status="failed", error=f"Submit failed: {type(ex).__name__}")
+            self.app.update(status="failed", error="Pip couldn't press submit on this site. Nothing was sent by Pip: "
+                                                    "please check the site and submit it yourself.")
             self.log(f"Submit failed ({type(ex).__name__}). Please submit on the site yourself.")
         finally:
             reply.set()
@@ -452,8 +491,9 @@ def fill(b: JobRef, x_passcode: str | None = Header(None)):
     try:
         import playwright  # noqa: F401
     except ImportError:
-        raise HTTPException(500, "Playwright isn't installed on this laptop (pip install playwright; set PLAYWRIGHT_BROWSERS_PATH=data\\ms-playwright then python -m playwright install chromium)")
-    app.update(status="filling", error="", screens=[], log=["Starting the browser"])
+        raise HTTPException(500, "Playwright isn't installed on this laptop. On the host run: .venv\\Scripts\\pip install playwright, "
+                                 "then .venv\\Scripts\\python -m playwright install chromium")
+    app.update(status="filling", phase="launch", error="", screens=[], log=["Starting the browser"])
     f = Filler(S, b.job_id, url, fill_data(S, b.job_id))
     _runners[(S["id"], b.job_id)] = f
     f.start()

@@ -44,6 +44,46 @@ def requirements(job: dict) -> dict:
             "sponsor": bool(_SPONSOR.search(text))}
 
 
+# How strongly a piece of evidence shows a skill (0..1). Only real, checkable use gets near a job's bar.
+EVIDENCE = [(("pip course checkpoint",), 0.82, "Passed a Pip checkpoint quiz"),
+            (("published project", "github repo", "pip course + published"), 0.72, "Public GitHub project"),
+            (("experience:", "project:", "portfolio"), 0.6, "Used in a role or project")]
+
+
+def evidence_level(e: str) -> tuple[float, str]:
+    """Evidence line -> (level, plain-English basis). CV lines that merely list a skill count as 'listed'."""
+    t = str(e or "").strip().lower()
+    for starts, lvl, why in EVIDENCE:
+        if t.startswith(starts):
+            return lvl, why
+    if t.startswith(("cv:", "linkedin", "profile:")):
+        body = t.split(":", 1)[1].strip()
+        words, commas = len(body.split()), body.count(",")
+        listed = body.startswith("listed in skills") or words <= 4 or (commas >= 2 and words <= 2 * (commas + 1))
+        return (0.42, "Listed on your CV") if listed else (0.55, "Described on your CV")
+    return 0.35, "You listed it"
+
+
+def skill_level(e: str | None, months: float = 0) -> float:
+    """The radar's 'You' value: evidence level plus a small bump for experience (at most +0.1 at 24+ months)."""
+    if not e:
+        return 0.0
+    return round(min(0.95, evidence_level(e)[0] + min(0.1, max(0.0, months) / 240)), 2)
+
+
+def overqualified(user: dict, req: dict) -> bool:
+    """Strict: far more experience than the role asks for AND every high-importance skill shown in real use."""
+    months = float(user.get("months_experience") or 0)
+    high = [s for s, w in req["importance"].items() if w >= 2]
+    if req["senior"] or not high or not all(s in user["skills"] and evidence_level(user["skills"][s])[0] >= 0.55 for s in high):
+        return False
+    if req["junior"]:
+        return months >= 36  # 3+ years of work for an intern / graduate role
+    if req["years"]:
+        return months >= max(36, 3 * 12 * req["years"])
+    return months >= 60
+
+
 def _age_days(posted: str) -> float | None:
     try:
         return (time.time() - time.mktime(time.strptime(posted[:10], "%Y-%m-%d"))) / 86400
@@ -120,7 +160,24 @@ def decide(user: dict, job: dict) -> dict:
     gains = sorted(({"label": a["label"], "gain": round(b["points"] - a["points"], 1)}
                     for a, b in zip(now["factors"], prep["factors"])), key=lambda x: -x["gain"])
     gaps = sorted((s for s in req["importance"] if s not in user["skills"]), key=lambda s: -req["importance"][s])
+    over = overqualified(user, req)
+    drivers = [g for g in gains if g["gain"] > 0][:3]
+    # A candidate is never perfect: there is always a next step (a gap, a weak factor, or proof of a top skill).
+    from .skills import nice
+    spoken = {"english", "mandarin", "bahasa malaysia", "cantonese", "tamil", "japanese", "korean", "french", "german"}
+    weakest = sorted((s for s in req["importance"] if s in user["skills"] and s not in spoken),  # a project can't prove a language
+                     key=lambda s: (evidence_level(user["skills"][s])[0], -req["importance"][s]))
+    if over:
+        nxt = "You look overqualified for this role. Consider applying for more senior positions."
+    elif gaps:
+        nxt = f"Learn {nice(gaps[0])} and prove it with a small project."
+    elif weakest and evidence_level(user["skills"][weakest[0]])[0] < 0.72:
+        nxt = f"Prove {nice(weakest[0])} with a public project; listing it isn't enough."
+    elif drivers:
+        nxt = f"Improve your {drivers[0]['label'].lower()}."
+    else:
+        nxt = "Practise the interview and tailor your CV to this listing."
     return {"now": now, "prepared": prep, "gain": round(prep["chance"] - now["chance"], 1),
-            "drivers": [g for g in gains if g["gain"] > 0][:3],
+            "drivers": drivers, "overqualified": over, "next_step": nxt,
             "gaps": [{"skill": s, "importance": {3: "critical", 2: "high", 1: "preferred"}[req["importance"][s]]} for s in gaps],
             "prep_days": min(21, 2 + 3 * len(gaps))}

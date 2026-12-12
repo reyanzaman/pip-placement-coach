@@ -66,8 +66,17 @@ def client(i: int | None = None) -> OpenAI:
     return _clients[i]
 
 
+_reset_at: dict[str, float] = {}  # session -> when "Reset cost" was pressed; rows are kept, so the total cap still counts them
+
+
+def reset_session(session: str) -> None:
+    """Restart this session's shown cost and its per-session cap from zero. The overall cap (CAP_TOTAL) is unaffected."""
+    _reset_at[session] = time.time()
+
+
 def spent(session: str | None = None) -> float:
-    q, a = ("select coalesce(sum(usd),0) from spend where session=?", (session,)) if session else ("select coalesce(sum(usd),0) from spend", ())
+    q, a = (("select coalesce(sum(usd),0) from spend where session=? and ts>?", (session, _reset_at.get(session, 0.0))) if session
+            else ("select coalesce(sum(usd),0) from spend", ()))
     return db().execute(q, a).fetchone()[0]
 
 
@@ -81,7 +90,7 @@ def _check_budget(session: str) -> None:
     if spent() >= CAP_TOTAL:
         raise BudgetExceeded("The demo budget cap has been reached.")
     if spent(session) >= CAP_SESSION:
-        raise BudgetExceeded("This session has reached its usage limit. Please start a new session.")
+        raise BudgetExceeded("This session has reached its usage limit. Press Reset cost in the header, or start a new session.")
 
 
 def chat(messages: list[dict], session: str = "-", tools: list | None = None, as_json: bool = False):
@@ -115,6 +124,11 @@ def chat(messages: list[dict], session: str = "-", tools: list | None = None, as
             _key_cool[i] = time.time() + wait
             if any(_key_cool.get(k, 0) <= time.time() for k in range(len(KEYS))):
                 continue
+            if not last:  # every key is out of quota on this model; Gemini quotas are per model, so the fallback has room
+                _model_cool[model] = time.time() + max(wait, 60)
+                for k in [k for k, t in _key_cool.items() if t - time.time() < 3600]:  # keep day-long bans on dead keys
+                    _key_cool.pop(k)
+                continue
             if attempt == 4 or wait > 45:
                 raise
             time.sleep(wait)
@@ -140,7 +154,7 @@ TTS_PROVIDER = (os.getenv("TTS_PROVIDER") or "gemini").strip().lower()
 TTS_MODELS = [m.strip() for m in (os.getenv("TTS_MODEL") or "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-2.5-flash-preview-tts").split(",") if m.strip()]
 TTS_VOICE = os.getenv("TTS_VOICE") or ("Achird" if TTS_PROVIDER == "gemini" else "coral")
 # Voices the student can pick in the page (Gemini prebuilt voices; each one has its own character)
-VOICES = {"Aoede": "Breezy", "Leda": "Youthful", "Achird": "Friendly", "Sulafat": "Warm", "Puck": "Upbeat"}
+VOICES = {"Aoede": "Breezy", "Leda": "Youthful", "Achird": "Friendly", "Sulafat": "Warm", "Puck": "Upbeat", "Charon": "Informative", "Fenrir": "Excitable", "Kore": "Firm"}
 TTS_PRICE_OUT = float(os.getenv("TTS_PRICE_OUT_PER_M", "20"))  # USD per 1M audio tokens (conservative)
 CACHE = Path(__file__).resolve().parent.parent / "data" / "tts_cache"
 _cooldown: dict[tuple, float] = {}  # (key, model) -> time it may be tried again (quota hit)

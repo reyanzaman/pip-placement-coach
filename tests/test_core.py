@@ -148,6 +148,20 @@ assert d["prepared"]["chance"] > d["now"]["chance"] and d["gaps"][0]["skill"] ==
 visa = {**job, "description": job["description"] + " Applicants must have the right to work in Singapore. No visa sponsorship."}
 r = chance({**strong, "work_rights": ["Malaysia"], "country_of_job": "Singapore"}, visa)
 assert r["band"] == "Skip" and r["stops"], r
+# radar level is evidence-based and monotonic: listed < described < used < GitHub < checkpoint; months only nudge it
+from unlockd.chance import overqualified, requirements, skill_level
+lv = [skill_level(e) for e in ("Told Unlockd: you listed it", "CV: Listed in skills: Python", "CV: built a shuttle tracker in Python and Flask for 40 students",
+                               "Experience: tutor using Excel", "GitHub repo a/b", "Pip course checkpoint (score 90)")]
+assert lv == sorted(lv) and lv[0] < 0.45 and lv[-1] < 0.9, lv
+assert skill_level("CV: Python", 6) < skill_level("CV: Python", 48) <= skill_level("CV: Python") + 0.1 and skill_level(None) == 0
+# never "nothing to gain": always a next step; overqualified only with lots of experience AND proven core skills
+assert d["next_step"] and not d["overqualified"]
+intern = requirements(job)
+pro = {"skills": {s: "GitHub repo x/y" for s in ("python", "sql", "power bi")}, "months_experience": 48}
+assert overqualified(pro, intern) and decide(pro, job)["overqualified"] and "overqualified" in decide(pro, job)["next_step"]
+assert not overqualified({**pro, "months_experience": 12}, intern)                            # not enough experience
+assert not overqualified({**pro, "skills": {**pro["skills"], "sql": "you listed it"}}, intern)  # core skill only claimed
+assert decide({**pro, "months_experience": 12}, job)["next_step"]
 print("chance checks passed")
 
 # --- competitive interview: speech delivery is measured in code
@@ -155,4 +169,57 @@ from unlockd.arena import delivery
 d = delivery("um so basically I built a dashboard and um it helped the team " * 3, 12, True)
 assert d["fillers"] == 9 and d["pace"] == "too fast", d
 assert "wpm" not in delivery("typed answer here", None, False)
+from unlockd.arena import cast, probe_for, est_minutes, VOICES, NAMES
+import random as _r
+for _ in range(30):  # names come from the user's country pool, each speaker gets a distinct gender-matched voice
+    ppl = cast("malaysia", avoid="Aina", rng=_r.Random())
+    assert len({p["name"] for p in ppl}) == 4 and len({p["voice"] for p in ppl}) == 4, ppl
+    assert all(p["voice"] in VOICES[p["gender"]] for p in ppl)
+    pool = {n.strip() for g in NAMES["malaysia"].values() for side in g for n in side.split(",")}
+    assert all(p["name"] in pool for p in ppl)
+assert probe_for("I did it.", "behavioural").startswith("That's thin")
+assert "YOU" in probe_for("we planned it and we built it and we shipped it, our team was great " * 3, "behavioural")
+assert probe_for("I cleaned 2,000 rows of survey data in pandas, built the dashboard myself and my lecturer used it in class "
+                 "for three weeks; I also wrote the tests and documented every step so the next student could reuse it", "behavioural") == ""
+assert est_minutes(4) == 16
+from unlockd.arena import _country
+assert _country({"v2": {"prefs": {"location": {"label": "XMUM", "country": ""}, "countries": ["Malaysia"]}}}) == "malaysia"
+assert _country({"v2": {"prefs": {}}}, {"country": "UK"}) == "united kingdom"
 print("arena checks passed")
+
+
+# --- llm: a quota (429) on every key for the main model falls back to the lighter model --------------------
+def _check_quota_fallback():
+    import httpx
+    from openai import RateLimitError
+    from unlockd import llm
+    calls = []
+
+    class Fake:
+        def with_options(self, **_): return self
+        @property
+        def chat(self): return self
+        @property
+        def completions(self): return self
+        def create(self, model, **_):
+            calls.append(model)
+            if model == llm.MODEL:
+                raise RateLimitError("quota", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
+            return type("R", (), {"usage": None, "choices": [type("C", (), {"message": type("M", (), {"content": "ok"})()})()]})()
+    saved = (llm.KEYS, llm.client, llm.FALLBACK, dict(llm._key_cool), dict(llm._model_cool), llm._check_budget)
+    try:
+        llm.KEYS, llm.FALLBACK = ["a", "b"], "lite"
+        llm.client = lambda i: Fake()
+        llm._check_budget = lambda s: None
+        llm._key_cool.clear(); llm._model_cool.clear()
+        llm.chat([{"role": "user", "content": "hi"}])
+        assert calls[-1] == "lite" and calls.count(llm.MODEL) == 2, calls  # both keys tried on main, then the fallback
+        assert llm._model_cool.get(llm.MODEL, 0) > 0
+    finally:
+        llm.KEYS, llm.client, llm.FALLBACK = saved[0], saved[1], saved[2]
+        llm._key_cool.clear(); llm._key_cool.update(saved[3]); llm._model_cool.clear(); llm._model_cool.update(saved[4])
+        llm._check_budget = saved[5]
+    print("llm quota fallback checks passed")
+
+
+_check_quota_fallback()

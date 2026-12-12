@@ -8,13 +8,14 @@ import type { Choice, Decision, JobCard } from "@/lib/types";
 import { ChanceDial } from "../graphics/ChanceDial";
 import { Radar } from "../graphics/Radar";
 import { Button } from "../ui/Button";
+import { InfoTip, Working } from "../ui/Controls";
 import { CountUp } from "../ui/CountUp";
 import { Icon } from "../ui/Icon";
 import { Segmented } from "../ui/Segmented";
 import { Logo } from "./Jobs";
 
 const IMP = { critical: "warn", high: "miss", preferred: "neutral" } as const;
-const LEVEL = ["None", "Listed", "Listed", "Proven"];
+const TIER = ["", "preferred", "high", "critical"];
 
 function DecisionCard({ job, d, choice, onChoice, i }: { job: JobCard | undefined; d: Decision; choice: Choice; onChoice: (c: Choice) => void; i: number }) {
   return (
@@ -33,8 +34,13 @@ function DecisionCard({ job, d, choice, onChoice, i }: { job: JobCard | undefine
         <ChanceDial value={d.prepared.chance} range={d.prepared.range} label="After preparing" tone="mint" />
       </div>
       <p className="small" style={{ textAlign: "center" }}>
-        {d.gain > 0 ? <>Preparing adds about <b className="num" style={{ color: "var(--mint-ink)" }}>+<CountUp to={d.gain} decimals={1} /> points</b> in about {d.prep_days} days.</> : "Preparing wouldn't change much here."}
+        {d.gain > 0 && <>Preparing adds about <b className="num" style={{ color: "var(--mint-ink)" }}>+<CountUp to={d.gain} decimals={1} /> points</b> in about {d.prep_days} days. </>}
       </p>
+      {d.overqualified ? (
+        <div className="note-box over" role="note"><Icon name="up" size={16} /><span><b>You look overqualified for this role.</b> Consider applying for more senior positions; Pip can search for them from your brief.</span></div>
+      ) : d.next_step ? (
+        <div className="note-box" role="note"><Icon name="sparkle" size={16} /><span><b>Next step:</b> {d.next_step}</span></div>
+      ) : null}
       {d.now.stops.length > 0 && d.now.stops.map((s) => <div key={s} className="warn" style={{ display: "flex", gap: 8, padding: "8px 12px", borderRadius: 10, background: "var(--red-soft)", color: "var(--red-ink)", fontSize: 13 }} role="note"><Icon name="alert" size={15} />{s}</div>)}
       {d.drivers.length > 0 && (
         <div>
@@ -72,12 +78,16 @@ export function AnalysisStage() {
     for (const [id, d] of Object.entries(a?.decisions ?? {})) out[id] = state?.plan?.[id] ?? (d.gain >= 5 ? "prepare" : "apply");
     return out;
   });
+  const [saving, setSaving] = useState(false);
   if (!state || !a) {
     return <div className="soon"><p className="h4">No analysis yet</p><p className="small">Pick some jobs on the board first.</p></div>;
   }
   const byId = Object.fromEntries(state.jobs.map((j) => [j.id, j]));
-  const gaps = a.radar.filter((r) => r.need > r.you);
+  const gaps = a.radar.filter((r) => r.need - r.you > 0.05);
   const prep = Object.values(choices).filter((c) => c === "prepare").length;
+  const ids = Object.keys(a.decisions);
+  const allAs = (c: Choice) => setChoices(Object.fromEntries(ids.map((id) => [id, c])));
+  const every = (c: Choice) => ids.length > 0 && ids.every((id) => choices[id] === c);
   return (
     <div className="stack-lg">
       <header className="stack" style={{ gap: 12 }}>
@@ -89,7 +99,7 @@ export function AnalysisStage() {
       <div className="kpis">
         <div className="kpi"><b><CountUp to={a.summary.avg_now} decimals={1} suffix="%" /></b><span>Average chance now</span></div>
         <div className="kpi"><b style={{ color: "var(--mint-ink)" }}><CountUp to={a.summary.avg_prepared} decimals={1} suffix="%" /></b><span>After preparing</span></div>
-        <div className="kpi"><b><CountUp to={a.summary.gaps} /></b><span>Skill gaps</span></div>
+        <div className="kpi"><b><CountUp to={a.summary.gaps} /></b><span>Missing skills</span></div>
         <div className="kpi"><b><CountUp to={a.summary.prep_days} /></b><span>Days to prepare (est.)</span></div>
       </div>
 
@@ -98,8 +108,10 @@ export function AnalysisStage() {
           <h2 id="radar-h" className="card-title">Skill radar</h2>
           <div style={{ display: "grid", placeItems: "center" }}><Radar data={a.radar} /></div>
           <div className="row small" style={{ justifyContent: "center" }}>
-            <span className="row tight"><i style={{ width: 14, height: 4, borderRadius: 2, background: "var(--brand)", display: "inline-block" }} />You</span>
-            <span className="row tight"><i style={{ width: 14, height: 4, borderRadius: 2, background: "var(--amber)", display: "inline-block" }} />Jobs need</span>
+            <span className="row tight"><i className="key you" />You
+              <InfoTip label="What moves “You”">Your level comes from evidence, computed in code: listed on a CV or typed ≈ 35–45%, used in a described role or project ≈ 55–60%, a public GitHub project ≈ 70%, a passed Pip checkpoint ≈ 80%, plus up to 10% for months of experience. Only strong proof reaches what a job needs.</InfoTip></span>
+            <span className="row tight"><i className="key need" />Jobs need
+              <InfoTip label="What sets “Jobs need”">How important the skill is in the listings you picked (critical, high or preferred), scaled by how many of them ask for it.</InfoTip></span>
           </div>
         </section>
         <div className="stack">
@@ -108,17 +120,17 @@ export function AnalysisStage() {
             {gaps.length ? (
               <div className="bars">
                 {gaps.map((g, i) => (
-                  <div className="bar" key={g.skill} aria-label={`${g.skill}: need level ${g.need} of 3, you ${LEVEL[g.you]}`}>
+                  <div className="bar" key={g.skill} aria-label={`${g.skill}: jobs need ${Math.round(g.need * 100)}%, you ${Math.round(g.you * 100)}% (${g.basis ?? "evidence"})`} title={g.basis}>
                     <span style={{ fontWeight: 600 }}>{g.skill}</span>
                     <span className="track">
-                      <motion.span className="fill" style={{ background: "color-mix(in srgb, var(--amber) 45%, transparent)" }} initial={{ scaleX: 0 }} animate={{ scaleX: g.need / 3 }} transition={stagger(i, 0.06)} />
-                      <motion.span className="fill" style={{ background: "var(--brand)" }} initial={{ scaleX: 0 }} animate={{ scaleX: g.you / 3 }} transition={{ ...stagger(i, 0.06), delay: 0.3 + i * 0.06 }} />
+                      <motion.span className="fill" style={{ background: "color-mix(in srgb, var(--amber) 45%, transparent)" }} initial={{ scaleX: 0 }} animate={{ scaleX: g.need }} transition={stagger(i, 0.06)} />
+                      <motion.span className="fill" style={{ background: "var(--brand)" }} initial={{ scaleX: 0 }} animate={{ scaleX: g.you }} transition={{ ...stagger(i, 0.06), delay: 0.3 + i * 0.06 }} />
                     </span>
-                    <span className="tiny">{["", "preferred", "high", "critical"][g.need]}</span>
+                    <span className="tiny">{TIER[g.tier ?? 0] || `${Math.round(g.need * 100)}%`}</span>
                   </div>
                 ))}
               </div>
-            ) : <p className="small">No gaps against these jobs. Nice.</p>}
+            ) : <p className="small">Your evidence covers what these jobs ask for. A public project for your top skill would still make it stronger.</p>}
           </section>
           <section className="card" aria-labelledby="str-h">
             <h2 id="str-h" className="card-title">Strengths</h2>
@@ -133,8 +145,12 @@ export function AnalysisStage() {
       <section className="stack" aria-labelledby="dec-h">
         <div className="row spread">
           <h2 id="dec-h" className="h3">Apply now, or prepare first?</h2>
-          <span className="small">Pip suggests preparing when it adds 5+ points.</span>
+          <div className="row tight" role="group" aria-label="Choose for every job">
+            <Button size="sm" variant={every("prepare") ? "primary" : "default"} aria-pressed={every("prepare")} onClick={() => allAs("prepare")}>Prepare for all</Button>
+            <Button size="sm" variant={every("apply") ? "primary" : "default"} aria-pressed={every("apply")} onClick={() => allAs("apply")}>Apply to all</Button>
+          </div>
         </div>
+        <p className="small">Pip suggests preparing when it adds 5+ points. Choose for every job at once, or per job below.</p>
         <div className="grid-2">
           {Object.entries(a.decisions).map(([id, d], i) => (
             <DecisionCard key={id} job={byId[id]} d={d} i={i} choice={choices[id] ?? "apply"} onChoice={(c) => setChoices((x) => ({ ...x, [id]: c }))} />
@@ -145,7 +161,9 @@ export function AnalysisStage() {
       <AnimatePresence>
         <motion.div className="footer-bar" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={spring}>
           <span className="small">{prep ? `${prep} to prepare, ${Object.keys(choices).length - prep} to apply now` : "Apply to all now"}</span>
-          <Button variant="primary" disabled={pending} onClick={() => act(() => api.plan(choices))}>Continue<Icon name="arrow" /></Button>
+          <Button variant="primary" disabled={pending} onClick={async () => { setSaving(true); await act(() => api.plan(choices)); setSaving(false); }}>
+            {saving ? <Working label={prep ? "Planning your preparation…" : "Getting your applications ready…"} /> : <>Continue<Icon name="arrow" /></>}
+          </Button>
         </motion.div>
       </AnimatePresence>
     </div>

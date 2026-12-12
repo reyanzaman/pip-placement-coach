@@ -1,6 +1,6 @@
 // Typed client for the Pip v2 API (docs/specs/api-v2.md). Every call carries X-Passcode;
 // a 401 opens the passcode sheet and retries once the user enters it.
-import type { Application, CheckpointResult, Choice, PipState, Prefs, QuizQuestion, RenderResult, Resume, Stage } from "./types";
+import type { Application, Arena, CheckpointResult, Choice, PipState, Prefs, QuizQuestion, RenderResult, Resume, Stage } from "./types";
 
 const PASS_KEY = "pip-pass";
 const SID_KEY = "pip-sid";
@@ -68,19 +68,23 @@ export const api = {
   stage: (stage: Stage) => j<PipState>("/api/v2/stage", { json: { id: id(), stage } }),
 
   brief: (prefs: Partial<Prefs> & Record<string, unknown>, files: { cv?: File | null; linkedin?: File | null; extra?: File | null },
-    github: string, portfolio: string, skills = "") => {
+    github: string, portfolio: string, skills = "", experience = "") => {
     const f = new FormData();
     f.set("id", id());
     f.set("prefs", JSON.stringify(prefs));
     f.set("github", github);
     f.set("portfolio", portfolio);
     f.set("skills", skills);
+    f.set("experience", experience);
     if (files.cv) f.set("cv", files.cv);
     if (files.linkedin) f.set("linkedin", files.linkedin);
     if (files.extra) f.set("extra", files.extra);
     return j<PipState>("/api/v2/brief", { form: f });
   },
   search: (remove: string[]) => j<PipState>("/api/v2/search", { json: { id: id(), remove } }),
+  knownSkills: async () => (await j<{ skills: string[] }>(q("/api/v2/skills"))).skills,
+  addSkill: (skill: string) => j<PipState>("/api/v2/skills", { json: { id: id(), skill } }),
+  resetCost: () => j<PipState>("/api/v2/reset-cost", { json: { id: id() } }),
   select: (job_ids: string[]) => j<PipState>("/api/v2/select", { json: { id: id(), job_ids } }),
   plan: (choices: Record<string, Choice>) => j<PipState>("/api/v2/plan", { json: { id: id(), choices } }),
 
@@ -92,6 +96,8 @@ export const api = {
   checkpoint: (skill: string, answers: { q: string; a: string }[]) =>
     j<PipState & { result: CheckpointResult }>("/api/v2/checkpoint", { json: { id: id(), skill, answers } }),
   projects: () => j<PipState>(q("/api/v2/projects")),
+  projectBrief: (project_id: string) => j<PipState>("/api/v2/projects/brief", { json: { id: id(), project_id } }),
+  courseCast: () => j<PipState>("/api/v2/course/cast", { json: { id: id() } }),
 
   publish: (project_id: string, token: string, repo: string, isPrivate: boolean) =>
     j<PipState>("/api/v2/projects/publish", { json: { id: id(), project_id, token, repo, private: isPrivate } }),
@@ -112,9 +118,12 @@ export const api = {
   applyStatus: (job_id: string, status: Application["status"]) => j<PipState>("/api/v2/apply/status", { json: { id: id(), job_id, status } }),
 
   arenaStart: (job_id: string) => j<PipState>("/api/v2/arena/start", { json: { id: id(), job_id } }),
-  arenaAnswer: (answer: string, seconds: number | null, spoken: boolean) =>
-    j<PipState>("/api/v2/arena/answer", { json: { id: id(), answer, seconds: seconds ?? undefined, spoken } }),
+  arenaAnswer: (answer: string, seconds: number | null, spoken: boolean, probed = false) =>
+    j<PipState & { probe?: string; finished?: boolean }>("/api/v2/arena/answer", { json: { id: id(), answer, seconds: seconds ?? undefined, spoken, probed } }),
   arenaJudge: () => j<PipState>("/api/v2/arena/judge", { json: { id: id() } }),
+  arenaGet: () => j<{ arena: Arena | null }>(q("/api/v2/arena")),
+  arenaAsk: (key: string, question: string) => j<PipState>("/api/v2/arena/ask", { json: { id: id(), key, question } }),
+  arenaReply: (answer: string) => j<PipState>("/api/v2/arena/reply", { json: { id: id(), answer } }),
 
   tts: async (text: string, voice = ""): Promise<Blob | null> => {
     const r = await raw("/api/tts", { json: { id: id(), text, voice } });

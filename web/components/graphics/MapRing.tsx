@@ -9,7 +9,7 @@ export function MapRing({ km, anywhere }: { km: number; anywhere?: boolean }) {
     <svg viewBox="0 0 200 200" width="100%" height="100%" aria-hidden style={{ maxHeight: 200 }}>
       <defs>
         <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0V16" fill="none" stroke="var(--line)" /></pattern>
-        <radialGradient id="ringfill"><stop offset="0" stopColor="#5848e0" stopOpacity=".22" /><stop offset="1" stopColor="#5848e0" stopOpacity=".04" /></radialGradient>
+        <radialGradient id="ringfill"><stop offset="0" stopColor="var(--brand)" stopOpacity=".22" /><stop offset="1" stopColor="var(--brand)" stopOpacity=".04" /></radialGradient>
         <clipPath id="mapclip"><rect width="200" height="200" rx="20" /></clipPath>
       </defs>
       <g clipPath="url(#mapclip)">
@@ -23,7 +23,7 @@ export function MapRing({ km, anywhere }: { km: number; anywhere?: boolean }) {
           <motion.circle cx="100" cy="100" fill="none" stroke="var(--brand)" strokeWidth="2"
             animate={{ r: [6, r], opacity: [0.6, 0] }} transition={{ duration: 2, repeat: Infinity, ease: "easeOut" }} />
         )}
-        <circle cx="100" cy="100" r="7" fill="var(--brand)" stroke="#fff" strokeWidth="3" />
+        <circle cx="100" cy="100" r="7" fill="var(--brand)" stroke="var(--panel)" strokeWidth="3" />
       </g>
       <text x="100" y="188" textAnchor="middle" fontSize="13" fontWeight="700" fill="var(--ink-2)">{anywhere ? "Anywhere" : `${km} km`}</text>
     </svg>

@@ -1,0 +1,90 @@
+/* Shared custom controls (components/ui/Controls.tsx). Owned by the main session. */
+.cx-select, .cx-combo { position: relative; min-width: 0; }
+.cx-trigger {
+  width: 100%; min-height: var(--touch); display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
+  padding: 0 var(--s3); border-radius: var(--r-ctl); border: 1px solid var(--line-2); background: var(--panel);
+  font-size: var(--t-15); color: var(--ink); cursor: pointer; text-align: left; transition: border-color .15s, box-shadow .15s;
+}
+.cx-select.compact .cx-trigger { min-height: 40px; font-size: var(--t-13); font-weight: 600; }
+.cx-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-trigger .ph { color: var(--faint); }
+.cx-trigger svg { flex: none; color: var(--muted); transition: transform .2s; }
+.cx-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cx-trigger:hover { border-color: color-mix(in srgb, var(--brand) 40%, var(--line-2)); }
+.cx-trigger:focus-within, .cx-trigger[aria-expanded="true"] { outline: none; border-color: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent); }
+.cx-trigger.invalid, .cx-number.invalid, .cx-hex.invalid, .input.invalid, .textarea.invalid { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+.cx-trigger:disabled { opacity: .5; cursor: not-allowed; }
+.cx-input { cursor: text; }
+.cx-input input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; padding: 10px 0; font-size: var(--t-15); }
+.cx-menu {
+  position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px; list-style: none;
+  max-height: 280px; overflow: auto; overscroll-behavior: contain; border-radius: var(--r-ctl);
+  background: var(--material-strong); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--line-2); box-shadow: var(--shadow-3);
+}
+.cx-menu li { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: var(--t-15); }
+.cx-menu li small { display: block; font-size: var(--t-12); color: var(--faint); }
+.cx-menu li.hi { background: var(--brand-soft); }
+.cx-menu li[aria-selected="true"] { color: var(--brand-ink); font-weight: 600; }
+.cx-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.cx-tag { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 12px; border-radius: var(--r-pill); background: var(--brand-soft); color: var(--brand-ink); font-size: var(--t-13); font-weight: 600; }
+.cx-tag button { width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.cx-tag button:hover { background: color-mix(in srgb, var(--brand) 20%, transparent); }
+
+.cx-number { display: flex; align-items: center; min-height: var(--touch); border-radius: var(--r-ctl); border: 1px solid var(--line-2); background: var(--panel); transition: border-color .15s, box-shadow .15s; }
+.cx-number:focus-within { border-color: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent); }
+.cx-number input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; text-align: center; font-size: var(--t-15); font-variant-numeric: tabular-nums; padding: 10px 0; }
+.cx-number button { width: 40px; align-self: stretch; display: grid; place-items: center; border: 0; background: transparent; color: var(--muted); cursor: pointer; border-radius: var(--r-ctl); }
+.cx-number button:hover:not(:disabled) { color: var(--brand-ink); background: var(--brand-soft); }
+.cx-number button:disabled { opacity: .35; cursor: default; }
+.cx-number .sfx { color: var(--faint); font-size: var(--t-13); padding-right: 4px; }
+
+.cx-slider { --p: 50%; min-height: var(--touch); display: flex; align-items: center; }
+.cx-slider input { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; margin: 0; border-radius: 99px; cursor: pointer; accent-color: initial;
+  background: linear-gradient(90deg, var(--brand) var(--p), var(--bg-2) var(--p)); min-height: 0; }
+.cx-slider input::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.3), 0 0 0 4px color-mix(in srgb, var(--brand) 25%, transparent); transition: transform .15s; }
+.cx-slider input::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.3), 0 0 0 4px color-mix(in srgb, var(--brand) 25%, transparent); }
+.cx-slider input:active::-webkit-slider-thumb { transform: scale(1.12); }
+
+.cx-check { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; min-height: 32px; }
+.cx-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.cx-check .box { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 7px; border: 2px solid var(--line-2); background: var(--panel); color: #fff; transition: background .15s, border-color .15s, transform .1s; }
+.cx-check input:checked + .box { background: var(--brand); border-color: var(--brand); }
+.cx-check input:focus-visible + .box { outline: 3px solid color-mix(in srgb, var(--brand) 55%, transparent); outline-offset: 2px; }
+.cx-check:active .box { transform: scale(.92); }
+
+.cx-tip { position: relative; display: inline-flex; vertical-align: middle; }
+.cx-tip > button { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--faint); cursor: help; margin: -4px 0; }
+.cx-tip > button:hover { color: var(--brand-ink); }
+.cx-tipbox { position: absolute; z-index: 70; bottom: calc(100% + 8px); left: 50%; translate: -50% 0; width: max-content; max-width: 260px;
+  padding: 10px 12px; border-radius: 10px; background: var(--ink); color: var(--bg); font-size: var(--t-13); font-weight: 400; line-height: 1.4; box-shadow: var(--shadow-2); text-transform: none; letter-spacing: 0; }
+
+.cx-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cx-swatches button { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--line-2); cursor: pointer; transition: transform .12s; }
+.cx-swatches button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--ink); transform: scale(1.08); }
+.cx-hex { width: 96px; min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--panel); font: 600 var(--t-13)/1 ui-monospace, monospace; }
+
+.cx-theme { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); cursor: pointer; }
+.cx-theme:hover { color: var(--brand-ink); border-color: var(--line-2); }
+
+.cx-loader { display: grid; justify-items: center; gap: var(--s4); padding: var(--s7) var(--s5); text-align: center; }
+.cx-loader.full { min-height: calc(100dvh - var(--header-h) - 96px); align-content: center; }
+.cx-loader-title { margin: 0; font-size: clamp(1.5rem, 3vw, 2.25rem); letter-spacing: -0.02em; line-height: 1.1; }
+.cx-orb { position: relative; width: 88px; height: 88px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--brand) 70%, #fff), var(--brand)); box-shadow: 0 16px 40px -12px var(--brand); }
+.cx-orb span { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--brand); opacity: 0; animation: cx-ring 2.4s ease-out infinite; }
+.cx-orb span:nth-child(2) { animation-delay: .8s; } .cx-orb span:nth-child(3) { animation-delay: 1.6s; }
+@keyframes cx-ring { from { transform: scale(1); opacity: .5; } to { transform: scale(1.9); opacity: 0; } }
+.cx-progress { width: min(360px, 80%); height: 6px; border-radius: 99px; background: var(--bg-2); overflow: hidden; }
+.cx-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--brand), var(--mint)); }
+.cx-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; width: min(420px, 100%); text-align: left; }
+.cx-steps li { display: flex; align-items: flex-start; gap: var(--s3); padding: 10px 14px; border-radius: var(--r-ctl); background: var(--panel); border: 1px solid var(--line); }
+.cx-steps li.doing { border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); box-shadow: 0 0 0 4px var(--brand-soft); }
+.cx-steps li b { display: block; font-size: var(--t-15); font-weight: 600; }
+.cx-steps li small { display: block; font-size: var(--t-13); color: var(--muted); }
+.cx-steps .dot { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--bg-2); color: var(--muted); margin-top: 1px; }
+.cx-steps li.doing .dot { color: var(--brand); background: var(--brand-soft); }
+.cx-steps li.done .dot { background: var(--mint); color: #fff; }
+.cx-steps li.error .dot { background: var(--red); color: #fff; }
+.cx-loader-note { font-size: var(--t-13); color: var(--muted); max-width: 420px; }
+.cx-working { display: inline-flex; align-items: center; gap: 8px; font-size: var(--t-13); color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .cx-orb span { animation: none; } }

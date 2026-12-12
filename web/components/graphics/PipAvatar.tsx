@@ -3,8 +3,11 @@ import { motion, useReducedMotion } from "motion/react";
 import { useId } from "react";
 import type { Mood } from "@/lib/store";
 
-/** Pip, the v1 mascot, with idle / thinking / listening / speaking states. */
-export function PipAvatar({ mood = "idle", size = 40, amp = 0 }: { mood?: Mood; size?: number; amp?: number }) {
+const BADGE: Record<Mood, string> = { idle: "var(--mint)", thinking: "var(--amber)", listening: "var(--red)", speaking: "var(--brand)" };
+
+/** Pip, the v1 mascot, with idle / thinking / listening / speaking states.
+ *  badge: a small status dot at the bottom-right, ringed with the page colour (pulses while Pip works). */
+export function PipAvatar({ mood = "idle", size = 40, amp = 0, badge }: { mood?: Mood; size?: number; amp?: number; badge?: boolean }) {
   const g = useId().replace(/:/g, "");
   const reduce = useReducedMotion();
   const loop = (d: number) => ({ duration: d, repeat: Infinity, ease: "easeInOut" as const });
@@ -18,11 +21,6 @@ export function PipAvatar({ mood = "idle", size = 40, amp = 0 }: { mood?: Mood; 
       {mood === "listening" && !reduce && (
         <motion.circle cx="32" cy="32" r="28" fill="none" stroke="#c4303c" strokeWidth="2"
           initial={{ scale: 0.9, opacity: 0.8 }} animate={{ scale: 1.25, opacity: 0 }} transition={{ duration: 1.3, repeat: Infinity }} style={{ originX: "50%", originY: "50%" }} />
-      )}
-      {mood === "thinking" && (
-        <motion.g animate={reduce ? undefined : { rotate: 360 }} transition={{ duration: 1.6, repeat: Infinity, ease: "linear" }} style={{ originX: "32px", originY: "32px" }}>
-          <circle cx="32" cy="2.5" r="3" fill="#0e9a68" />
-        </motion.g>
       )}
       <motion.g style={{ originX: "32px", originY: "32px" }}
         animate={mood === "speaking" && !reduce ? { scale: [1, 1.06 + amp * 0.1, 1] } : mood === "idle" && !reduce ? { y: [0, -1.5, 0] } : { scale: 1, y: 0 }}
@@ -40,6 +38,16 @@ export function PipAvatar({ mood = "idle", size = 40, amp = 0 }: { mood?: Mood; 
         <circle cx="19" cy="38" r="2.6" fill="#ff9fb6" opacity=".55" />
         <circle cx="45" cy="38" r="2.6" fill="#ff9fb6" opacity=".55" />
       </motion.g>
+      {badge && (
+        <g aria-hidden>
+          {mood !== "idle" && !reduce && (
+            <motion.circle cx="53" cy="53" r="7" fill={BADGE[mood]} initial={{ scale: 1, opacity: 0.6 }} animate={{ scale: 1.9, opacity: 0 }}
+              transition={{ duration: 1.4, repeat: Infinity, ease: "easeOut" }} style={{ originX: "53px", originY: "53px" }} />
+          )}
+          <circle cx="53" cy="53" r="8.5" fill="var(--bg)" />
+          <motion.circle cx="53" cy="53" r="6" initial={false} animate={{ fill: BADGE[mood] }} transition={{ duration: 0.3 }} />
+        </g>
+      )}
     </svg>
   );
 }

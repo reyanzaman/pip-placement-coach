@@ -1,12 +1,14 @@
-/* classic: plain, conservative, ruled section headings */
-body { font-family: $font; font-size: ${size}pt; line-height: $lh; color: #111; }
-h1 { font-size: ${h1}pt; margin: 0; }
-.label { margin: 0; color: #333; }
-.contact { margin: 2pt 0 0 0; color: #333; }
-h2 { font-size: ${h2}pt; margin: ${gap}pt 0 2pt 0; padding-bottom: 1pt; border-bottom: 1px solid $accent; text-transform: uppercase; }
-.item { margin: 0 0 ${half}pt 0; }
-.row { margin: 0; }
-.date { color: #444; }
-ul { margin: 1pt 0 0 0; padding-left: 14pt; }
-li { margin: 0; }
-p { margin: 1pt 0; }
+/* Classic: the traditional (Harvard-style) resume. Centred bold name, contact line under it, ruled uppercase
+   headings in near-black, italic organisation lines, dates flush right. Best for finance, law, government. */
+.head { text-align: center; padding-bottom: ${half}pt; }
+h1 { font-size: ${s220}pt; line-height: 1.1; font-weight: bold; color: #111418; }
+.label { font-size: ${s108}pt; color: $accent; margin-top: 2pt; }
+.contact { font-size: ${s92}pt; color: #3d444d; margin-top: 4pt; }
+h2 { font-size: ${s115}pt; font-weight: bold; color: #111418;
+     margin: ${sec}pt 0 ${half}pt 0; padding-bottom: 1.5pt; border-bottom: 1.5pt solid #111418; }
+.t { color: #111418; }
+.sub { font-style: italic; color: #3d444d; }
+.date { color: #3d444d; }
+.tools { color: #3d444d; }
+
+/* base */
