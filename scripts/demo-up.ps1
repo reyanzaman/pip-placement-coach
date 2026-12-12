@@ -14,10 +14,15 @@ Get-Content (Join-Path $Root ".env") | Where-Object { $_ -match '^\s*([A-Z0-9_]+
     $null = $_ -match '^\s*([A-Z0-9_]+)\s*=\s*(.*)$'; [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim('"'), "Process") }
 if (-not $env:DEMO_PASSCODE) { throw "Set DEMO_PASSCODE in .env first: the public link must be locked." }
 
+# The real cloudflared.exe: Start-Process on the npm shim would open cloudflared.ps1 in an editor instead.
+$Cloudflared = (Get-Command cloudflared.exe -ErrorAction SilentlyContinue).Source
+if (-not $Cloudflared) { $Cloudflared = Join-Path $env:APPDATA "npm\node_modules\cloudflared\bin\cloudflared.exe" }
+if (-not (Test-Path $Cloudflared)) { throw "cloudflared.exe not found. Install it: npm i -g cloudflared" }
+
 function Start-Tunnel([int]$Port, [string]$Name) {
     $log = Join-Path $Logs "tunnel-$Name.log"
     Remove-Item $log -ErrorAction SilentlyContinue
-    $p = Start-Process cloudflared -ArgumentList "tunnel --no-autoupdate --url http://127.0.0.1:$Port --logfile `"$log`"" -WindowStyle Hidden -PassThru
+    $p = Start-Process $Cloudflared -ArgumentList "tunnel --no-autoupdate --url http://127.0.0.1:$Port --logfile `"$log`"" -WindowStyle Hidden -PassThru
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep 1
         $m = Select-String -Path $log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -35,7 +40,7 @@ function Wait-Http([string]$Url, [int]$Seconds = 120) {
 
 # Keep Windows awake while the demo runs (no admin needed).
 Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
-[Win32.Power]::SetThreadExecutionState(0x80000003) | Out-Null   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+[Win32.Power]::SetThreadExecutionState([uint32]2147483651) | Out-Null   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
 
 try {
     $env:PIP_PUBLIC = "1"
@@ -56,7 +61,14 @@ try {
 
     $web = Join-Path $Root "web"
     $cmd = if ($Dev) { "dev -p 3000" } else { "start -p 3000" }
-    if (-not $Dev -and -not (Test-Path (Join-Path $web ".next\BUILD_ID"))) { & npx -y pnpm@10 --dir $web build }
+    # Rebuild when there is no build yet or any source file is newer than it, so the judges never see stale code.
+    $buildId = Join-Path $web ".next\BUILD_ID"
+    $newest = Get-ChildItem (Join-Path $web "app"), (Join-Path $web "components"), (Join-Path $web "lib") -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $Dev -and (-not (Test-Path $buildId) -or $newest.LastWriteTime -gt (Get-Item $buildId).LastWriteTime)) {
+        Write-Host "Building the web app (about a minute)..."
+        & npx -y pnpm@10 --dir $web build
+        if ($LASTEXITCODE -ne 0) { throw "The web app build failed; see the output above." }
+    }
     $procs += Start-Process cmd -ArgumentList "/c npx -y pnpm@10 $cmd > `"$Logs\web.log`" 2>&1" -WorkingDirectory $web -WindowStyle Hidden -PassThru
     Wait-Http "http://localhost:3000"
 
@@ -81,6 +93,6 @@ try {
 }
 finally {
     foreach ($p in $procs) { if ($p -and -not $p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null } }
-    [Win32.Power]::SetThreadExecutionState(0x80000000) | Out-Null
+    [Win32.Power]::SetThreadExecutionState([uint32]2147483648) | Out-Null
     Write-Host "Stopped."
 }

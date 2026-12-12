@@ -17,6 +17,9 @@ from . import agent, llm
 from . import jobs as jobsdb
 from .v2 import _lock, background, rescore, session, state, step
 
+# Browsers live in the project, not %LOCALAPPDATA%: installs there can land in a per-app private copy another terminal never sees.
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "ms-playwright"))
+
 router = APIRouter()
 IDLE_S = 15 * 60
 STATUSES = {"manual", "submitted", "interview", "offer", "rejected"}  # what the user may set by hand
@@ -449,7 +452,7 @@ def fill(b: JobRef, x_passcode: str | None = Header(None)):
     try:
         import playwright  # noqa: F401
     except ImportError:
-        raise HTTPException(500, "Playwright isn't installed on this laptop (pip install playwright; playwright install chromium)")
+        raise HTTPException(500, "Playwright isn't installed on this laptop (pip install playwright; set PLAYWRIGHT_BROWSERS_PATH=data\\ms-playwright then python -m playwright install chromium)")
     app.update(status="filling", error="", screens=[], log=["Starting the browser"])
     f = Filler(S, b.job_id, url, fill_data(S, b.job_id))
     _runners[(S["id"], b.job_id)] = f

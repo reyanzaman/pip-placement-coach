@@ -10,3 +10,5 @@ data/tts_cache/
 vendor/
 web/node_modules/
 web/.next/
+data/logs/
+data/ms-playwright/
